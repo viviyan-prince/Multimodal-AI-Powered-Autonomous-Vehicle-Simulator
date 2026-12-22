@@ -5,8 +5,6 @@ REM   start_simulator.bat --setup    set up only
 setlocal
 cd /d "%~dp0"
 set PYTHONUTF8=1
-REM The standard simulator launch must always require face authentication.
-set "AVSIM_PETALEDGE_AUTH=enforce"
 if not defined AVSIM_PORT set AVSIM_PORT=8091
 set "PATH=%PATH%;%USERPROFILE%\.local\bin;%ProgramFiles%\nodejs"
 

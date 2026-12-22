@@ -21,12 +21,10 @@ That is all. The script installs uv and Node.js if they are missing, creates the
 
 An NVIDIA GPU is recommended. Without one the simulator runs, but slowly (see [Hardware requirements](#hardware-requirements)).
 
-### Face authentication, gestures and voice
+### Face unlock, gestures and voice
 
-- **Face authentication is required by the standard Three.js launch.** The vehicle remains locked and ignition stays off if the face model is missing, unavailable, or cannot be loaded. No face model is included because it contains enrolled people's biometric data.
-- Use PetalEdge's supported face-enrollment/export process to create the private Buffalo-L face package, then place it at `models/petaledge/face.pxe`. This repository does not enroll faces or train the face recognizer. The package is local-only and must never be committed.
-- On first setup, select only the owner's exact identity label from the labels already present in the face package. The authorized list is stored in `config/petaledge.local.json`, which is ignored by Git. Keep only the owner's label in this list. The simulator does not capture a new identity and automatically add it to the model.
-- **Hand gestures and voice** use the included `models/petaledge/gesture.pe` and `audio.pe` packages after face authentication. Allow camera and microphone access in the browser. Gestures: ON engages autopilot, OFF is an emergency brake. Voice words: forward, backward, left, right, stop, on, off, happy (blinks the headlights).
+- **Face unlock is optional.** No face model is included, because it holds people's face data. Without one the car starts unlocked. To turn face unlock on, save your own PetalEdge face export as `models/petaledge/face.pxe` (never commit it).
+- **Hand gestures and voice** work out of the box (`models/petaledge/gesture.pe` and `audio.pe` are included). Allow camera and microphone access in the browser. Gestures: ON engages autopilot, OFF is an emergency brake. Voice words: forward, backward, left, right, stop, on, off, happy (blinks the headlights).
 
 ### MetaDrive view
 

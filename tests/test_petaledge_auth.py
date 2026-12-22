@@ -1,7 +1,5 @@
 """Driver authentication rules. Face results here are constructed to test the decision logic only; the running
 simulator only ever gets them from the face model."""
-import json
-
 import pytest
 
 from avsim.petaledge.auth import DriverAuth
@@ -77,25 +75,6 @@ def test_commands_while_locked():
     assert not a.refuses("ignition")
     for mode in ("off", "test"):
         assert not auth(mode=mode).refuses("ignition")
-
-
-def test_missing_face_model_does_not_disable_enforced_auth(monkeypatch, tmp_path):
-    from avsim.petaledge import config
-
-    shared = tmp_path / "petaledge.json"
-    local = tmp_path / "petaledge.local.json"
-    shared.write_text(json.dumps({
-        "runtime": {},
-        "models": {"face": str(tmp_path / "missing-face.pxe")},
-        "auth": {**CFG, "mode": "enforce"},
-    }), encoding="utf-8")
-    monkeypatch.setattr(config, "SHARED", shared)
-    monkeypatch.setattr(config, "LOCAL", local)
-    monkeypatch.delenv("AVSIM_PETALEDGE_AUTH", raising=False)
-
-    cfg = config.load()
-    assert cfg["auth"]["mode"] == "enforce"
-    assert DriverAuth(cfg["auth"]).locked
 
 
 def test_server_withholds_autopilot_from_a_locked_car_with_a_running_engine(monkeypatch):

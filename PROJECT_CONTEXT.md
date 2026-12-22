@@ -50,7 +50,7 @@ webcam, MediaPipe hands, microphone       --> /ws/petaledge         -->   JSON l
 - **Decision** (`avsim/control/decision.py`): pure-pursuit steering, time-headway speed, stopping-distance and TTC braking, larger margins for vulnerable road users, an independent raw-LiDAR safety net, degraded / minimal-risk modes when perception is stale.
 - **Planners** (`avsim/control/`): `route_follower.py` (navigation on the v2 city map), `turn_planner.py` (turns on older maps), `recovery.py` (get back into a lane), `signal_planner.py`, `supervisor.py` (alerts, manual AEB).
 - **One command interface.** Keyboard, HUD, HTTP (`POST /api/three/command`), gestures and voice all go through `command()` in `web/src/three/main.ts`. The command list is `VEHICLE_COMMANDS` in `threejs_bridge.py`. Add new controls there so safety rules and logging apply.
-- **Driver authentication** (`avsim/petaledge/auth.py`): pure lock logic (3 matching frames of 5). The standard `start_simulator.bat` launch forces `AVSIM_PETALEDGE_AUTH=enforce`; a missing or unavailable private face model leaves the vehicle locked and ignition off (fail closed). Direct development/test runs may still explicitly select `test` / `off`. While locked, only stopping and view commands work.
+- **Driver authentication** (`avsim/petaledge/auth.py`): pure lock logic (3 matching frames of 5). `config.load()` sets the mode to `off` when there is no face model, unless `AVSIM_PETALEDGE_AUTH` (`enforce` / `test` / `off`) is set. While locked, only stopping and view commands work.
 
 ## Completed features
 
