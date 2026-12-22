@@ -19,9 +19,8 @@ def load() -> dict:
     cfg["models"] = {k: str(ROOT / v) if v else v for k, v in cfg["models"].items()}   # relative = inside the project
     forced = os.environ.get("AVSIM_PETALEDGE_AUTH")
     cfg["auth"]["mode"] = forced or cfg["auth"].get("mode", "enforce")
-    # face unlock is optional: the face model is private and not in Git, so without one the car starts unlocked
-    if not forced and cfg["auth"]["mode"] == "enforce" and not Path(cfg["models"].get("face") or "").is_file():
-        cfg["auth"]["mode"] = "off"
+    # Fail closed: a missing private face model must never disable driver authentication.
+    # In enforce mode, PetalEdge.ensure() reports the missing model and the vehicle remains locked.
     if cfg["auth"]["mode"] not in MODES:
         raise ValueError(f"petaledge auth mode must be one of {MODES}")
     cfg["auth"]["authorized"] = [str(x) for x in cfg["auth"].get("authorized") or []]
