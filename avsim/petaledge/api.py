@@ -23,10 +23,11 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from avsim.petaledge import config
 from avsim.petaledge.auth import DriverAuth
 from avsim.petaledge.sidecar import RuntimeUnavailable, Sidecar
+from face_voice_kit.voice_bot import announce_autopilot, greet_driver
 
 router = APIRouter()
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
-KINDS = ("face", "gesture", "audio")
+KINDS = ("face", "gesture", "door", "audio")
 mimetypes.add_type("text/javascript", ".mjs")                 # MediaPipe loads its bundle as a module
 mimetypes.add_type("application/wasm", ".wasm")
 
@@ -38,6 +39,9 @@ class PetalEdge:
         self.info: dict[str, dict | None] = dict.fromkeys(KINDS)
         self.errors: dict[str, str] = dict.fromkeys(KINDS, "")
         self.ws = None
+        self.destinations: list[str] = []
+        self.on_destination = None
+        self.voice_busy = False
 
     @property
     def face(self) -> dict | None:
@@ -56,7 +60,7 @@ class PetalEdge:
     def runtime(self) -> dict:
         r = self.model_state("face")
         r.pop("runtime")
-        return {**r, "models": {k: self.model_state(k) for k in ("gesture", "audio")}, "mappings": self.cfg.get("mappings", {}),
+        return {**r, "models": {k: self.model_state(k) for k in ("gesture", "door", "audio")}, "mappings": self.cfg.get("mappings", {}),
                 "gesture": self.cfg.get("gesture", {}), "voice": self.cfg.get("voice", {}),
                 "audio_stride_ms": self.cfg["runtime"].get("audio_stride_ms", 250)}
 
@@ -143,11 +147,11 @@ async def ws_petaledge(ws: WebSocket):
         async with out_lock:
             await ws.send_text(json.dumps(o, separators=(",", ":")))
 
-    async def score(kind: str, timeout: float, **body) -> dict:
+    async def score(kind: str, timeout: float, op: str | None = None, **body) -> dict:
         if not PE.info[kind] or not PE.sidecar.running:
             if not await PE.ensure(kind):
                 raise RuntimeUnavailable(PE.errors[kind])
-        r = await asyncio.wait_for(asyncio.wrap_future(PE.sidecar.submit(kind, slot=kind, **body)), timeout)
+        r = await asyncio.wait_for(asyncio.wrap_future(PE.sidecar.submit(op or kind, slot=kind, **body)), timeout)
         if not r["ok"]:
             raise ValueError(r["error"])
         return r
@@ -171,6 +175,17 @@ async def ws_petaledge(ws: WebSocket):
             if isinstance(e, RuntimeUnavailable):
                 await PE.ensure("gesture")
 
+    async def run_door(mid, window) -> None:
+        t0 = time.monotonic()
+        try:
+            r = await score("door", 3, op="gesture", window=window)
+            r.pop("id", None)
+            await send({"type": "door", "id": mid, **r, "rtt_ms": round((time.monotonic() - t0) * 1000, 1)})
+        except Exception as e:
+            await send({"type": "door", "id": mid, "error": str(e) or type(e).__name__})
+            if isinstance(e, RuntimeUnavailable):
+                await PE.ensure("door")
+
     async def run_audio(a: AudioStream, pcm: np.ndarray) -> None:
         t0 = time.monotonic()
         try:
@@ -190,6 +205,8 @@ async def ws_petaledge(ws: WebSocket):
         if hello.get("type") != "hello" or not hello.get("page"):
             await ws.close(code=1002)
             return
+        if isinstance(hello.get("destinations"), list):
+            PE.destinations = list(dict.fromkeys(str(x).strip() for x in hello["destinations"] if str(x).strip()))
         old, PE.ws = PE.ws, ws
         if old is not None:
             try:
@@ -205,7 +222,7 @@ async def ws_petaledge(ws: WebSocket):
             await send(PE.state())
 
         async def load_others():
-            for k in ("gesture", "audio"):
+            for k in ("gesture", "door", "audio"):
                 await PE.ensure(k)
             await send(PE.state())
         spawn(load_others())
@@ -218,7 +235,7 @@ async def ws_petaledge(ws: WebSocket):
                 if PE.ws is not ws:
                     continue
                 if data[:4] == b"AUD1":
-                    if PE.auth.locked or not PE.info["audio"]:
+                    if PE.auth.locked or not PE.info["audio"] or PE.voice_busy:
                         continue
                     if audio is None:
                         audio = AudioStream(PE.info["audio"], PE.cfg["runtime"].get("audio_stride_ms", 250))
@@ -239,6 +256,28 @@ async def ws_petaledge(ws: WebSocket):
                 unlocked = PE.auth.observe(r["faces"], now)
                 await send({"type": "face", "faces": r["faces"], "ms": r["ms"], "auth": PE.auth.snapshot(now),
                             **({"event": "unlocked"} if unlocked else {})})
+                if unlocked:
+                    try:
+                        loop = asyncio.get_running_loop()
+
+                        def _handle_destination(dest: str, _loop=loop) -> None:
+                            if PE.auth.locked or PE.on_destination is None:
+                                return
+                            asyncio.run_coroutine_threadsafe(PE.on_destination(dest), _loop)
+
+                        def _handle_busy(busy: bool) -> None:
+                            PE.voice_busy = bool(busy)
+                            if not busy and audio is not None:
+                                audio.clear()
+
+                        greet_driver(
+                            PE.auth.driver,
+                            destinations=list(PE.destinations),
+                            on_destination=_handle_destination,
+                            on_busy=_handle_busy,
+                        )
+                    except Exception as e:
+                        print(f"[voice_bot] Could not trigger greeting: {e}", flush=True)
             elif msg.get("text"):
                 m, err = json.loads(msg["text"]), None
                 if m.get("type") == "gesture":
@@ -247,8 +286,18 @@ async def ws_petaledge(ws: WebSocket):
                     else:
                         spawn(run_gesture(m.get("id"), m.get("window")))
                     continue
+                if m.get("type") == "door":
+                    if PE.auth.locked:
+                        await send({"type": "door", "id": m.get("id"), "error": "locked"})
+                    else:
+                        spawn(run_door(m.get("id"), m.get("window")))
+                    continue
                 if m.get("type") == "audio_reset" and audio is not None:
                     audio.clear()
+                    continue
+                if m.get("type") == "autopilot_state":
+                    if not PE.auth.locked:
+                        announce_autopilot(bool(m.get("engaged")))
                     continue
                 if m.get("type") == "lock":
                     PE.auth.lock("Vehicle locked")
@@ -266,3 +315,4 @@ async def ws_petaledge(ws: WebSocket):
             t.cancel()
         if PE.ws is ws:
             PE.ws = None
+            PE.voice_busy = False

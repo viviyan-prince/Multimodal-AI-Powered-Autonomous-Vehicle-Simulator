@@ -272,6 +272,28 @@ async def three_command(body: dict):
         THREE["pending"].pop(cid, None)
 
 
+async def _voice_navigate_and_engage(dest: str) -> None:
+    """Route to a voice-matched destination and engage autopilot (respects face lock)."""
+    if petaledge.refuses("navigate", {"to": dest}) or petaledge.refuses("autopilot", {}):
+        return
+    if THREE["ws"] is None:
+        print("[voice_bot] Cannot navigate: Three.js simulator not connected.", flush=True)
+        return
+    try:
+        nav_res = await three_command({"command": "navigate", "args": {"to": dest}, "source": "voice_assistant"})
+        if not nav_res.get("ok"):
+            print(f"[voice_bot] Navigation rejected for {dest!r}: {nav_res.get('message')}", flush=True)
+            return
+        ap_res = await three_command({"command": "autopilot", "args": {}, "source": "voice_assistant"})
+        if not ap_res.get("ok"):
+            print(f"[voice_bot] Autopilot rejected for {dest!r}: {ap_res.get('message')}", flush=True)
+    except Exception as exc:
+        print(f"[voice_bot] Voice navigation failed for {dest!r}: {exc}", flush=True)
+
+
+petaledge.PE.on_destination = _voice_navigate_and_engage
+
+
 @app.get("/api/three/state")
 def three_state():
     sess = THREE["session"]

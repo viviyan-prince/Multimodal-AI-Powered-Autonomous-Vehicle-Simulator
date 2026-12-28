@@ -18,6 +18,11 @@ dependencies = [
     "pydantic>=2.10,<3",
     "pyyaml>=6.0",
     "imageio-ffmpeg==0.6.0",
+    "edge-tts>=7.0",
+    "pygame>=2.6",
+    "pyttsx3==2.99",
+    "SpeechRecognition>=3.10",
+    "PyAudio>=0.2.14",
 ]
 
 [dependency-groups]

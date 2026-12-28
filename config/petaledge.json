@@ -3,6 +3,7 @@
   "models": {
     "face": "models/petaledge/face.pxe",
     "gesture": "models/petaledge/gesture.pe",
+    "door": "models/petaledge/door-command.pe",
     "audio": "models/petaledge/audio.pe"
   },
   "auth": {
@@ -16,6 +17,7 @@
   },
   "mappings": {
     "gesture": { "ON": "autopilot_on", "OFF": "emergency_brake" },
+    "door": { "Open": "door_open", "Close": "door_close" },
     "audio": { "backward": "reverse", "on": "autopilot_on", "noise": "ignore", "left": "turn_left", "off": "autopilot_off",
                "forward": "forward", "stop": "stop", "right": "turn_right", "happy": "blink_headlights" }
   },

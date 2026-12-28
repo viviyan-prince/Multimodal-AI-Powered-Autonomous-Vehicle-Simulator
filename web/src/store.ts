@@ -29,7 +29,7 @@ export const useApp = create<AppState>((set) => ({
   hud: "full",
   paused: false,
   help: false,
-  muted: false,
+  muted: true,
   indicators: { left: false, right: false },
   set: (p) => set(p),
 }));

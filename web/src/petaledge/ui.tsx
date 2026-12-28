@@ -6,24 +6,30 @@ import { setMuted, unlockSound } from "./engine";
 import { overlay } from "./gesture";
 import { requestLock, saveAuthorized } from "./link";
 import { startVoice } from "./voice";
-import { setVoice, usePE, type CmdEntry, type Face, type PEState, type Pred } from "./store";
+import { setVoice, usePE, type CmdEntry, type PEState, type Pred } from "./store";
 import { command, ego } from "../three/main";
+import { FaceBoxScan, FaceScanOverlay, type ScanTone } from "./FaceScanOverlay";
 import "./ui.css";
 
 const CAM: Record<string, [string, string]> = {
   off: ["Starting the camera", ""], asking: ["Allow the camera", "Your browser is asking for permission to use the webcam."],
   none: ["No webcam found", "Connect a webcam. It starts by itself."], busy: ["The webcam is in use", "Close the other program that uses it, then try again."],
   denied: ["Camera access is blocked", "Allow the camera for this site in the address bar, then try again."] };
-const TONE: Record<string, string> = { match: "good", authenticated: "good", unknown: "bad", not_authorized: "bad", low_confidence: "warn", too_far: "warn" };
+const TONE: Record<string, ScanTone> = { match: "good", authenticated: "good", unknown: "bad", not_authorized: "bad", low_confidence: "warn", too_far: "warn" };
 
 function Preview({ s }: { s: PEState }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => { const v = ref.current; if (v && v.srcObject !== s.stream) { v.srcObject = s.stream; if (s.stream) void v.play().catch(() => {}); } }, [s.stream]);
-  const tone = TONE[s.auth?.status ?? ""] ?? "idle", box = (f: Face) => ({ left: `${f.box[0] * 100}%`, top: `${f.box[1] * 100}%`,
-    width: `${(f.box[2] - f.box[0]) * 100}%`, height: `${(f.box[3] - f.box[1]) * 100}%` });
+  const tone: ScanTone = TONE[s.auth?.status ?? ""] ?? "idle";
+  const scanning = s.cam === "live" && !!s.auth?.locked && s.link === "open" && s.runtime?.state !== "error";
+  const scanLabel = s.runtime?.state !== "ready" ? "Loading" : undefined;
   return (
     <div className="pe-cam">
-      <div className="pe-mirror"><video ref={ref} muted playsInline />{s.faces.map((f, i) => <i key={i} className={`pe-box ${i ? "idle" : tone}`} style={box(f)} />)}</div>
+      <div className="pe-mirror">
+        <video ref={ref} muted playsInline />
+        {s.faces.map((f, i) => <FaceBoxScan key={i} box={f.box} tone={i ? "idle" : tone} />)}
+      </div>
+      <FaceScanOverlay active={scanning} hasFace={s.faces.length > 0} tone={tone} label={scanLabel} />
       {s.cam !== "live" && <div className="pe-camoff"><b>{CAM[s.cam][0]}</b><span>{CAM[s.cam][1]}</span>
         {["denied", "busy", "none"].includes(s.cam) && <button onClick={() => void startCamera()}>Try again</button>}</div>}
     </div>);
@@ -66,7 +72,7 @@ function LockScreen({ s }: { s: PEState }) {
             <dt>Confidence</dt><dd>{f ? `${f.similarity.toFixed(2)} (needs ${s.auth?.min_similarity.toFixed(2)})` : "None"}</dd></dl>
         </>}
         <footer>{s.runtime?.model ?? "PetalEdge face model"}{s.faceMs != null ? `, ${Math.round(s.faceMs)} ms` : ""}
-          {s.soundBlocked && <button onClick={unlockSound}>Turn on sound</button>}</footer>
+          {(s.muted || s.soundBlocked) && <button onClick={() => { unlockSound(); setMuted(false); }}>Turn on sound</button>}</footer>
       </div>
     </div>);
 }
@@ -75,7 +81,8 @@ const pct = (c: number | null) => (c == null ? "" : `${Math.round(c * 100)}%`);
 const MIC: Record<string, string> = { off: "Microphone off", asking: "Allow the microphone", none: "No microphone found", denied: "Microphone blocked for this site",
   busy: "Microphone in use by another program", error: "Microphone failed" };
 const ACTION_TEXT: Record<string, string> = { autopilot_on: "Autopilot on", emergency_brake: "Emergency brake", stop: "Stop", autopilot_off: "Autopilot off, stop",
-  turn_left: "Turn left", turn_right: "Turn right", forward: "Gear D", reverse: "Gear R", blink_headlights: "Flash high beam ×5" };
+  turn_left: "Turn left", turn_right: "Turn right", forward: "Gear D", reverse: "Gear R", blink_headlights: "Flash high beam ×5",
+  door_open: "Open driver door", door_close: "Close driver door" };
 
 function PredLine({ p, held }: { p: Pred | null; held?: string | null }) {
   if (!p || !p.label) return <span className="pe-dim">Nothing recognized</span>;
@@ -96,6 +103,9 @@ function Hands({ s }: { s: PEState }) {
         <div className="pe-k">Gesture</div>
         <div><PredLine p={g.pred} held={g.held} /></div>
         <div className="pe-dim pe-msg">{note || (g.held ? `Holding ${g.held}` : "Hold ON or OFF")}</div>
+        {m && rDoorReady(s) && <><div className="pe-k" style={{ marginTop: 4 }}>Door</div>
+          <div><PredLine p={g.doorPred} held={g.doorHeld} /></div>
+          <div className="pe-dim pe-msg">{g.doorError || (g.doorHeld ? `Holding ${g.doorHeld}` : "Hold Open or Close")}</div></>}
         <div className="pe-dim pe-msg">{g.state === "tracking" ? `${g.fps} fps${g.delegate ? `, ${g.delegate}` : ""}` : ""}</div>
       </div>
     </section>);
@@ -114,12 +124,16 @@ function Voice({ s }: { s: PEState }) {
     </section>);
 }
 
+function rDoorReady(s: PEState): boolean {
+  return s.runtime?.models?.door?.state === "ready";
+}
+
 function LastCommand({ h }: { h: CmdEntry[] }) {
   const e = h[0];
   if (!e) return <div className="pe-line pe-dim">No gesture or voice command yet</div>;
   return (
     <div className="pe-cmd">
-      <div className="pe-line"><span><b>{ACTION_TEXT[e.action] ?? e.action}</b> <span className="pe-dim">{e.source === "gesture" ? "gesture" : "voice"} {e.label} {pct(e.confidence)}</span></span>
+      <div className="pe-line"><span><b>{ACTION_TEXT[e.action] ?? e.action}</b> <span className="pe-dim">{e.source === "voice" ? "voice" : e.source === "door" ? "door" : "gesture"} {e.label} {pct(e.confidence)}</span></span>
         <span className={e.result === "executed" ? "good" : "bad"}>{e.result === "executed" ? "done" : "refused"}</span></div>
       <div className="pe-dim pe-msg">{e.message}</div>
     </div>);
@@ -127,7 +141,9 @@ function LastCommand({ h }: { h: CmdEntry[] }) {
 
 function Models({ s }: { s: PEState }) {
   const r = s.runtime, rows: [string, string | undefined, string | undefined][] = [
-    ["Face", s.auth?.mode === "off" ? "off" : r?.state, r?.model ?? undefined], ["Hand", r?.models?.gesture.state, r?.models?.gesture.model ?? undefined],
+    ["Face", s.auth?.mode === "off" ? "off" : r?.state, r?.model ?? undefined],
+    ["Hand", r?.models?.gesture.state, r?.models?.gesture.model ?? undefined],
+    ["Door", r?.models?.door?.state, r?.models?.door?.model ?? undefined],
     ["Sound", r?.models?.audio.state, r?.models?.audio.model ?? undefined]];
   return <div className="pe-models">{rows.map(([n, st, f]) => <span key={n} title={f ?? ""}><i className={st === "ready" ? "good" : st === "error" ? "bad" : "pe-dim"}>●</i>{n}</span>)}</div>;
 }
@@ -149,7 +165,7 @@ function Panel({ s }: { s: PEState }) {
       <Hands s={s} /><Voice s={s} /><LastCommand h={s.history} />
       {edit && <Drivers s={s} done={() => setEdit(false)} />}
       <div className="pe-row"><Models s={s} />{a.mode === "enforce" && <><button onClick={lock}>Lock car</button><button onClick={() => setEdit(!edit)}>Drivers</button></>}
-        <button onClick={() => { unlockSound(); setMuted(!s.muted); }}>{s.muted || s.soundBlocked ? "Sound on" : "Sound off"}</button></div>
+        <button onClick={() => { if (s.muted || s.soundBlocked) { unlockSound(); setMuted(false); } else setMuted(true); }}>{s.muted || s.soundBlocked ? "Sound on" : "Sound off"}</button></div>
     </div>);
 }
 

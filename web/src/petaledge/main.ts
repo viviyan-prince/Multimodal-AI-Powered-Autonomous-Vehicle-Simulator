@@ -6,7 +6,7 @@ import { startCamera } from "./camera";
 import { engineTick } from "./engine";
 import { startGestures, stopGestures } from "./gesture";
 import { startVoice, stopVoice } from "./voice";
-import { connect, pump } from "./link";
+import { connect, pump, sendAutopilotState } from "./link";
 import { isLocked, pe, usePE } from "./store";
 import { mountUI } from "./ui";
 
@@ -39,17 +39,20 @@ usePE.subscribe((s) => {
 function modalities() {
   const s = pe.get();
   if (!s.auth || s.link === "replaced") return;
-  if (s.cam === "off" && (s.auth.locked || s.runtime?.models?.gesture.state === "ready")) void startCamera();
+  if (s.cam === "off" && (s.auth.locked || s.runtime?.models?.gesture.state === "ready" || s.runtime?.models?.door?.state === "ready")) void startCamera();
   if (s.auth.locked) return;
   if (s.cam === "live" && s.gesture.state === "off") void startGestures();
   if (s.voice.mic === "off") void startVoice();
 }
 connect(); mountUI(document.getElementById("petaledge")!);
+let lastAp: boolean | null = null;
 setInterval(() => {
   void pump();
   engineTick(veh.ignition, !baseline, Math.abs(ego.v) * 3.6, ego.gear, pedal);
   modalities();
-  const c = pe.get().car, mode = control.mode();
+  const s = pe.get(), c = s.car, mode = control.mode();
+  const engaged = mode === "AUTOPILOT";
+  if (s.link === "open" && s.auth && engaged !== lastAp) { lastAp = engaged; sendAutopilotState(engaged); }
   if (c.ignition !== veh.ignition || c.gear !== ego.gear || c.mode !== mode || c.emergency !== veh.emergency || c.headlights !== veh.headlights)
     pe.set({ car: { ignition: veh.ignition, gear: ego.gear, mode, emergency: veh.emergency, headlights: veh.headlights } });
 }, 50);

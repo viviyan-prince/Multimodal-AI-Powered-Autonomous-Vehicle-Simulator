@@ -1,8 +1,11 @@
 // WebSocket to the server's PetalEdge service. Sends one webcam frame at a time while the car is locked; hand-landmark
 // windows (one at a time) and microphone audio while it is unlocked.
-import { onGestureResult } from "./gesture";
+import { onDoorResult, onGestureResult } from "./gesture";
 import { pe, isLocked, type Auth, type Face, type Runtime } from "./store";
 import { onAudioResult } from "./voice";
+import { PLACES } from "../three/city/layout";
+
+const DESTINATIONS = [...new Set(PLACES.map((p) => p.name))];
 
 const FRAME_GAP_MS = 150;                            // pause between a result and the next frame
 const page = crypto.randomUUID();                    // a reload is a new page, so it starts locked
@@ -13,10 +16,11 @@ let ws: WebSocket | null = null, busy = false, sentAt = 0, doneAt = 0;
 export function connect() {
   const host = location.port === "5173" ? "127.0.0.1:8090" : location.host;
   const s = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${host}/ws/petaledge`); ws = s;
-  s.onopen = () => { pe.set({ link: "open" }); s.send(JSON.stringify({ type: "hello", page })); };
+  s.onopen = () => { pe.set({ link: "open" }); s.send(JSON.stringify({ type: "hello", page, destinations: DESTINATIONS })); };
   s.onmessage = (e) => {
     const m = JSON.parse(e.data as string) as { type: string; auth: Auth; runtime?: Runtime; faces?: Face[]; ms?: number; frame_error?: string; error?: string };
     if (m.type === "gesture") { onGestureResult(m as unknown as Record<string, unknown>); return; }
+    if (m.type === "door") { onDoorResult(m as unknown as Record<string, unknown>); return; }
     if (m.type === "audio") { onAudioResult(m as unknown as Record<string, unknown>); return; }
     if (m.type === "face") { busy = false; doneAt = performance.now(); pe.set({ auth: m.auth, faces: m.faces!, faceMs: m.ms!, error: "" }); }
     else {
@@ -39,12 +43,17 @@ export const sendGesture = (id: number, window: number[][]): boolean => {
   if (ws?.readyState !== WebSocket.OPEN || isLocked()) return false;
   ws.send(JSON.stringify({ type: "gesture", id, window })); return true;
 };
+export const sendDoor = (id: number, window: number[][]): boolean => {
+  if (ws?.readyState !== WebSocket.OPEN || isLocked()) return false;
+  ws.send(JSON.stringify({ type: "door", id, window })); return true;
+};
 const AUD = new Uint8Array([65, 85, 68, 49]);                     // "AUD1"
 export const sendAudio = (pcm: ArrayBuffer) => {
   if (ws?.readyState !== WebSocket.OPEN || isLocked()) return;
   const out = new Uint8Array(4 + pcm.byteLength); out.set(AUD); out.set(new Uint8Array(pcm), 4); ws.send(out.buffer);
 };
 export const sendAudioReset = () => send({ type: "audio_reset" });
+export const sendAutopilotState = (engaged: boolean) => send({ type: "autopilot_state", engaged });
 
 export async function pump() {
   const s = pe.get(), now = performance.now();

@@ -23,7 +23,7 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-from avsim.control.baseline import BaselineController
+from avsim.control.baseline import BaselineController, BaselineParams
 from avsim.control.decision import DecisionEngine, DecisionParams
 from avsim.control.signal_planner import SignalPlanner
 from avsim.control.turn_planner import TurnPlanner
@@ -74,6 +74,7 @@ VEHICLE_COMMANDS = {
     "headlights": {"args": {"on": "bool (optional, toggles)", "blink": "1..10 (optional)"}, "doc": "Headlights on/off; blink=n flashes n times, then restores the previous state"},
     "drive": {"args": {"direction": "forward | reverse", "distance_m": "1..15 (optional, default 6)"}, "doc": "Manual mode: move slowly (5 km/h) in the selected gear (D forward, R reverse) with the AEB assist, then hold"},
     "camera": {"args": {"view": "driver | chase | next (default next)"}, "doc": "Switch the camera view"},
+    "door": {"args": {"open": "bool (optional, toggles)"}, "doc": "Open/close the driver's door (opening is refused while moving)"},
     "gear": {"args": {"position": "P | R | N | D"}, "doc": "Select the gear (manual mode, at standstill). R = reverse, with LiDAR rear-obstacle braking"},
     "record": {"args": {"on": "bool (optional, toggles)"}, "doc": "Start/stop the session recording (annotated AI-camera MP4 + telemetry + events)"},
     "status": {"args": {}, "doc": "Current vehicle and controller state"},
@@ -158,8 +159,17 @@ def _supervisor_view(scene: dict) -> dict:
 
 
 def make_decision(set_kmh: float) -> DecisionEngine:
+    # Tuned for smooth, wobble-free cruising on the Three.js simulator:
+    # - Longer lookahead, lighter filter lag and a steering rate limit stop left/right weaving.
+    # - Relaxed staleness thresholds prevent ~250-500 ms perception latency from causing
+    #   constant DEGRADED / no-acceleration stop-and-go; AEB, TTC, LiDAR safety net and
+    #   signal/VRU braking remain unchanged.
+    bp = BaselineParams(lookahead_min_m=7.5, lookahead_time_s=1.65, steer_prev_weight=0.25,
+                        throttle_prev_weight=0.6, speed_gain=0.045)
     return DecisionEngine(DecisionParams(set_speed_kmh=set_kmh, lead_comfort_decel_mps2=1.5, stop_lag_s=0.6,
-                                         safety_net_path_half_width_m=1.2), dt=0.05)
+                                         safety_net_path_half_width_m=1.2, stale_degraded_s=1.0,
+                                         stale_mrm_s=3.0, degraded_speed_kmh=30.0, max_steer_rate=1.2,
+                                         baseline=bp), dt=0.05)
 
 
 def make_fusion() -> SceneFusion:

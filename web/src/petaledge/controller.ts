@@ -10,7 +10,7 @@ import { command, control, ego, veh } from "../three/main";
 import { isLocked, pe, type CmdEntry } from "./store";
 
 export const ACTIONS = ["autopilot_on", "emergency_brake", "stop", "autopilot_off", "turn_left", "turn_right", "forward", "reverse",
-  "blink_headlights", "ignore"] as const;
+  "blink_headlights", "door_open", "door_close", "ignore"] as const;
 export type Action = (typeof ACTIONS)[number];
 const URGENT = new Set<string>(["emergency_brake", "stop", "autopilot_off"]);
 const OPPOSITE: Record<string, string> = { turn_left: "turn_right", turn_right: "turn_left", forward: "reverse", reverse: "forward" };
@@ -57,6 +57,8 @@ async function run(action: string, src: string, token: number): Promise<[boolean
     }
     case "turn_left": case "turn_right": { const r = c(action); return [r.ok, r.message]; }
     case "blink_headlights": { const r = c("headlights", { flash: 5 }); return [r.ok, r.message]; }
+    case "door_open": { const r = c("door", { open: true }); return [r.ok, r.message]; }
+    case "door_close": { const r = c("door", { open: false }); return [r.ok, r.message]; }
     case "reverse": {
       if (ego.gear === "R" && ego.v <= STANDSTILL) return [true, "already in R"];
       if (ap()) c("manual");                                        // the autopilot drives forward only
@@ -73,8 +75,8 @@ async function run(action: string, src: string, token: number): Promise<[boolean
 }
 
 /** A stable gesture or keyword arrived. `label` is the model's label; the mapping decides the action. */
-export async function trigger(source: "gesture" | "voice", label: string, confidence: number) {
-  const map = pe.get().runtime?.mappings?.[source === "gesture" ? "gesture" : "audio"] ?? {};
+export async function trigger(source: "gesture" | "door" | "voice", label: string, confidence: number) {
+  const map = pe.get().runtime?.mappings?.[source === "voice" ? "audio" : source] ?? {};
   const action = map[label] ?? "ignore", base = { source, label, confidence, action };
   if (action === "ignore") return;
   if (!(ACTIONS as readonly string[]).includes(action)) { record({ ...base, result: "rejected", message: `mapping names an unknown action "${action}"` }); return; }

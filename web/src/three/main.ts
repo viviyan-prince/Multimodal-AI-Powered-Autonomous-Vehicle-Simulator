@@ -101,7 +101,38 @@ export const lidar = new Lidar();
 
 // ---------------- input (game-style ramps, same feel as the MetaDrive UI) ----------------
 export const keys: Record<string, boolean> = {};
-let view: "fpv" | "chase" = "fpv", paused = false;
+type ViewMode = "fpv" | "chase" | "orbit";
+const camLabel = (v: ViewMode) => (v === "fpv" ? "driver" : v === "chase" ? "chase" : "360");
+let view: ViewMode = "fpv", paused = false;
+let orbitYaw = Math.PI - 0.7, orbitPitch = 0.28, orbitDist = 6.2, orbitAuto = true, orbitDrag = false, orbitSnap = true;
+let orbitLastX = 0, orbitLastY = 0;
+renderer.domElement.addEventListener("pointerdown", (e) => {
+  if (view !== "orbit" || e.button !== 0) return;
+  orbitDrag = true; orbitAuto = false; orbitLastX = e.clientX; orbitLastY = e.clientY;
+  renderer.domElement.setPointerCapture(e.pointerId);
+});
+renderer.domElement.addEventListener("pointermove", (e) => {
+  if (!orbitDrag || view !== "orbit") return;
+  orbitYaw -= (e.clientX - orbitLastX) * 0.008;
+  orbitPitch = Math.max(0.06, Math.min(1.42, orbitPitch + (e.clientY - orbitLastY) * 0.006));
+  orbitLastX = e.clientX; orbitLastY = e.clientY;
+});
+const endOrbit = (e: PointerEvent) => {
+  if (!orbitDrag) return;
+  orbitDrag = false;
+  try { renderer.domElement.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
+};
+renderer.domElement.addEventListener("pointerup", endOrbit);
+renderer.domElement.addEventListener("pointercancel", endOrbit);
+renderer.domElement.addEventListener("wheel", (e) => {
+  if (view !== "orbit") return;
+  e.preventDefault();
+  orbitDist = Math.max(3.2, Math.min(22, orbitDist * (1 + Math.sign(e.deltaY) * 0.1)));
+}, { passive: false });
+renderer.domElement.addEventListener("dblclick", () => {
+  if (view !== "orbit") return;
+  orbitYaw = Math.PI - 0.7; orbitPitch = 0.28; orbitDist = 6.2; orbitAuto = true;
+});
 const INPUT = Q.get("input") !== "0";            // ?input=0: ignore the keyboard (automated tests in a visible window)
 addEventListener("blur", () => { for (const k in keys) keys[k] = false; });     // no stuck keys after Alt-Tab
 addEventListener("keydown", (e) => {
@@ -148,6 +179,15 @@ function setCam(dt: number) {
     cam.position.copy(eye); cam.lookAt(eye.x + Math.cos(y) * Math.cos(pt), eye.y + Math.sin(pt), eye.z - Math.sin(y) * Math.cos(pt));
     if (cam.fov !== 66) { cam.fov = 66; cam.near = 0.06; cam.updateProjectionMatrix(); }
     snap = true;
+  } else if (view === "orbit") {
+    if (orbitAuto && !orbitDrag) orbitYaw += dt * 0.35;
+    const a = ego.h + orbitYaw, ce = Math.cos(orbitPitch), se = Math.sin(orbitPitch);
+    const want = new THREE.Vector3(ego.x - Math.cos(a) * orbitDist * ce, Math.max(0.45, 0.9 + se * orbitDist), ego.z + Math.sin(a) * orbitDist * ce);
+    const at = new THREE.Vector3(ego.x, 0.85, ego.z);
+    const alpha = orbitSnap ? 1 : 1 - Math.exp(-10 * dt);
+    cp.lerp(want, alpha); ct.lerp(at, alpha); orbitSnap = false; snap = true;
+    cam.position.copy(cp); cam.lookAt(ct);
+    if (cam.fov !== 54) { cam.fov = 54; cam.near = 0.2; cam.updateProjectionMatrix(); }
   } else {
     const D = 6.3 + Math.abs(ego.v) * 0.06, e = 0.3;
     const want = new THREE.Vector3(ego.x - Math.cos(ego.h) * D * Math.cos(e), 1 + Math.sin(e) * D, ego.z + Math.sin(ego.h) * D * Math.cos(e));
@@ -214,7 +254,7 @@ async function aiTick(now: number) {
         driver: { throttle: d.thr, brake: d.brk, steer: d.st, steer_cmd: act.steer, tb_cmd: act.throttleBrake,
           indicator_left: veh.indicator === "left", indicator_right: veh.indicator === "right" },
         cmd: { turn: apEngaged ? veh.turnReq : null, stop: apEngaged && veh.stopReq, route: apEngaged ? nav.packetRoute() : null },
-        vehicle: { ignition: veh.ignition, headlights: veh.headlights, camera: view === "fpv" ? "driver" : "chase", indicator: veh.indicator,
+        vehicle: { ignition: veh.ignition, headlights: veh.headlights, camera: camLabel(view), indicator: veh.indicator,
           horn: veh.horn, recording: veh.recording, gear: ego.gear } }, buf, camWorld, bmp);
     } else if (now - lastPreview > 200) { lastPreview = now; const bmp = await createImageBitmap(blob); aiCtx.drawImage(bmp, 0, 0, AI_W, AI_H); bmp.close(); }
   } finally { aiBusy = false; }
@@ -251,6 +291,7 @@ function disengage(reason: string) {
 // POST /api/three/command relayed over the AI link). Every path goes through command(): one set of rules. ----------------
 export const veh = { ignition: true, headlights: false, indicator: null as null | "left" | "right", horn: false,
   turnReq: null as null | "left" | "right", stopReq: false, recording: false, manualStop: false, indicatorT: 0,
+  doorOpen: false,
   /** stop {mode:"emergency"}: full braking, then held; released only by resume / autopilot activation (or a fresh accelerator press in manual) */
   emergency: false,
   /** drive {direction}: manual low-speed move in the selected gear (R or D) over a set distance, with the AEB assist */
@@ -270,8 +311,10 @@ function logEvent(level: "info" | "warning" | "critical", code: string, text: st
   events.unshift({ t: simT, level, code, text }); if (events.length > 60) events.length = 60;
   if (sendToBackend) link?.sendText({ type: "event", t: Math.round(simT * 100) / 100, level, code, text });
 }
+export const soundGate = { muted: true };
 let audio: AudioContext | null = null;
 function hornSound(seconds: number) {
+  if (soundGate.muted) return;
   try {
     audio ??= new AudioContext(); void audio.resume();
     const g = audio.createGain(); g.gain.value = 0.0; g.connect(audio.destination);
@@ -281,10 +324,10 @@ function hornSound(seconds: number) {
 }
 export function vehicleStatus() {
   const r = link?.latest;
-  return { ignition: veh.ignition, mode: control.mode(), speed_kmh: Math.round(Math.abs(ego.v) * 36) / 10, gear: ego.gear, set_kmh: setKmh, camera: view === "fpv" ? "driver" : "chase",
+  return { ignition: veh.ignition, mode: control.mode(), speed_kmh: Math.round(Math.abs(ego.v) * 36) / 10, gear: ego.gear, set_kmh: setKmh, camera: camLabel(view),
     recovery: r?.recovery ?? null,
     headlights: veh.headlights, indicator: veh.indicator, turn: r?.turn ?? null, turn_request: veh.turnReq, controlled_stop: veh.stopReq,
-    recording: veh.recording, ai_link: link?.state ?? "off", emergency_brake: veh.emergency, drive: veh.creep ? (veh.creep.dir < 0 ? "reverse" : "forward") : null, alerts: (r?.alerts ?? []).map((a) => a.code) };
+    recording: veh.recording, ai_link: link?.state ?? "off", emergency_brake: veh.emergency, door_open: veh.doorOpen, drive: veh.creep ? (veh.creep.dir < 0 ? "reverse" : "forward") : null, alerts: (r?.alerts ?? []).map((a) => a.code) };
 }
 type CmdResult = { ok: boolean; message: string };
 /** Set by the driver-authentication layer (src/petaledge): returns why a command is refused, or null. */
@@ -396,9 +439,23 @@ export function command(name: string, args: Record<string, unknown> = {}, source
       return ok(veh.headlights ? "headlights on" : "headlights off");
     }
     case "camera": {
-      const v = String(args.view ?? "next");
-      view = v === "driver" ? "fpv" : v === "chase" ? "chase" : view === "fpv" ? "chase" : "fpv";
-      return ok(`camera ${view === "fpv" ? "driver" : "chase"}`);
+      const v = String(args.view ?? "next").toLowerCase();
+      if (v === "driver" || v === "fpv") view = "fpv";
+      else if (v === "chase") view = "chase";
+      else if (v === "orbit" || v === "360" || v === "360view" || v === "surround") view = "orbit";
+      else view = view === "fpv" ? "chase" : view === "chase" ? "orbit" : "fpv";
+      if (view === "orbit") { orbitYaw = Math.PI - 0.7; orbitPitch = 0.28; orbitDist = 6.2; orbitAuto = true; orbitSnap = true; }
+      const label = camLabel(view);
+      toast(view === "orbit" ? "360° view · drag to orbit, scroll to zoom" : `Camera: ${label}`);
+      return ok(`camera ${label}`);
+    }
+    case "door": {
+      const wantOpen = typeof args.open === "boolean" ? args.open : args.action === "open" ? true : args.action === "close" ? false : !veh.doorOpen;
+      if (wantOpen && Math.abs(ego.v) > 0.3) return no("Stop the car before opening the driver door");
+      if (wantOpen === veh.doorOpen) return ok(`driver door already ${wantOpen ? "open" : "closed"}`);
+      veh.doorOpen = wantOpen;
+      toast(wantOpen ? "Driver door open" : "Driver door closed");
+      return ok(wantOpen ? "driver door opened" : "driver door closed");
     }
     case "record": {
       if (!link?.ready) return no("Recording needs the AI backend");
@@ -419,10 +476,10 @@ function autoAction(dt: number): Action {
   // Stale perception: never brake later than the last PERCEIVED stop point (signal stop line or lead vehicle,
   // minus the distance driven since that result) would require. Brake force: decel = 9 m/s^2 * |throttleBrake|.
   const need = () => { const d = staleStopDistance(); return d === null ? 0 : (ego.v * ego.v) / (2 * Math.max(d, 0.3)) / 9.0; };
-  if (!r?.action || age > 1000) { a = { steer: lastAction.steer, throttleBrake: -Math.min(1, Math.max(0.3, need())) }; apNote = "AI LINK LOST · MINIMAL-RISK STOP"; }
+  if (!r?.action || age > 3000) { a = { steer: lastAction.steer, throttleBrake: -Math.min(1, Math.max(0.3, need())) }; apNote = "AI LINK LOST · MINIMAL-RISK STOP"; }
   else {
     a = { ...r.action }; apNote = "";
-    if (age > 300) {
+    if (age > 1000) {
       a.throttleBrake = Math.min(a.throttleBrake, 0); apNote = "AI result stale · no acceleration";
       const n = need(); if (n > 0.1) a.throttleBrake = Math.min(a.throttleBrake, -Math.min(1, n));
     }
@@ -505,7 +562,7 @@ function manualWithAssist(dt: number): Action {
 // ---------------- main loop ----------------
 export let simT = 0;
 let ovDirty = true;
-let last = performance.now(), lastDash = 0, crashed = false, odo = 0;
+let last = performance.now(), lastDash = 0, crashed = false, odo = 0, doorPos = 0;
 let struckBy = new Set<number>();
 export const control: { source: (dt: number) => Action; mode: () => "MANUAL" | "AUTOPILOT"; accSetKmh: number | null;
   alert: string | null; alertLevel: 0 | 1 | 2; aiStatus: string } =
@@ -559,6 +616,12 @@ function frame(now: number) {
   for (const w of car.wheels) { if (w.steer) w.steer.rotation.y = ego.steer; w.spin.rotation.z = -ego.wheelSpin; }
   car.wheel.rotation.x = -(ego.steer / ego.maxSteer) * 2.4;
   car.hands.visible = view === "fpv";
+  const doorTarget = veh.doorOpen ? 1 : 0;
+  if (doorPos !== doorTarget) {
+    doorPos += (doorTarget - doorPos) * (1 - Math.exp(-6 * dt));
+    if (Math.abs(doorTarget - doorPos) < 0.002) doorPos = doorTarget;
+    car.setDoor(doorPos);
+  }
   if (now - lastDash > 200) {
     lastDash = now; updateAIState();
     const ds: DashState = { kmh: Math.abs(ego.v) * 3.6, gear: ego.gear, mode: control.mode(), accSetKmh: control.accSetKmh,
@@ -645,9 +708,9 @@ if (link) {
   link.connect();
 }
 function updateAIState() {
-  const r = link?.latest ?? null, age = link ? link.age() : Infinity, stale = age > 300;
+  const r = link?.latest ?? null, age = link ? link.age() : Infinity, stale = age > 1000;
   const alerts = r && !stale ? [...r.alerts] : [];
-  if (link && apEngaged && stale) alerts.unshift({ code: "AI_LINK", level: age > 1000 ? "critical" : "warning", text: apNote || "AI result stale" });
+  if (link && apEngaged && stale) alerts.unshift({ code: "AI_LINK", level: age > 3000 ? "critical" : "warning", text: apNote || "AI result stale" });
   if (aebAssist) alerts.unshift(ego.gear === "R" ? { code: "REAR_AEB", level: "critical", text: "Rear emergency braking: obstacle behind" }
     : { code: "AEB_ACTIVE", level: "critical", text: "Emergency braking (AEB assist)" });
   const top = alerts.find((a) => a.level !== "info") ?? null;
@@ -663,7 +726,7 @@ function updateAIState() {
   const cam = r ? r.objects.filter((o) => o.source !== "lidar") : [];
   hudUpdate({
     mode: control.mode(), ignition: veh.ignition, speedKmh: Math.abs(ego.v) * 3.6, setKmh, gear: ego.gear, recovery: r?.recovery ?? null,
-    headlights: veh.headlights, indicator: veh.indicator, horn: veh.horn, camera: view === "fpv" ? "driver" : "chase",
+    headlights: veh.headlights, indicator: veh.indicator, horn: veh.horn, camera: camLabel(view), doorOpen: veh.doorOpen,
     recording: r?.recording ?? { active: veh.recording }, controlledStop: veh.stopReq, turn: r?.turn ?? null, turnReq: veh.turnReq,
     ai: { link: link ? link.state : "off", detail: link?.state === "ready" ? `${String(link.info.model_file ?? "")} · ${String(link.info.device ?? "")}` : link?.error ?? "",
       fps: p?.fps ?? 0, inferMs: p?.inference_ms ?? null, ageMs: r?.perception_age_s != null ? Math.round(r.perception_age_s * 1000) : null,
@@ -679,8 +742,8 @@ function updateAIState() {
 const hudUpdate = mountHud(document.getElementById("hudroot")!, command);
 mountNav(() => ({ x: ego.x, z: ego.z, h: ego.h, v: ego.v }), () => control.mode(), command);
 mountTime({ get: () => ({ hour: dayNight.hour, mode: dayNight.mode, night: dayNight.night }), setManual: (h) => dayNight.setManual(h), setAuto: () => dayNight.setAuto() });
-// arrival under autopilot: the route (and its destination stop) ends, so hold the car with a controlled stop
-nav.onArrive(() => { if (apEngaged) command("stop", {}, "navigation"); logEvent("info", "NAV_ARRIVED", useNav.getState().msg); });
+// arrival under autopilot: disengage (triggers voice announcement) and hold the car with a manual controlled stop
+nav.onArrive(() => { if (apEngaged) { disengage("arrival"); command("stop", {}, "navigation"); } logEvent("info", "NAV_ARRIVED", useNav.getState().msg); });
 
 // ---------------- evaluation log (SCORING ONLY: ground truth below never reaches the AI stack) ----------------
 interface EvalRow { t: number; x: number; z: number; h: number; v: number; mode: string; steer: number; tb: number; off: number | null; laneId: string | null;
@@ -995,7 +1058,7 @@ window.__avsim = { captureFrame, stats, resetTraffic, keys, showroom, modelCount
   pedCount: () => peds.peds.filter((p) => p.active).length,
   ai: () => ({ state: link?.state ?? "off", info: link?.info ?? {}, error: link?.error ?? "", latest: link?.latest ?? null, autopilot: apEngaged, setKmh, sent: link?.sent ?? 0, recv: link?.recv ?? 0, dropped: link?.dropped ?? 0, rtt: med(link?.rtt ?? []) }),
   engage, disengage: () => disengage("driver"), setSpeed: (k: number) => { setKmh = k; }, aiPause: (on: boolean) => { aiPaused = on; },
-  freeView: (p: number[] | null, tg?: number[]) => { freeCam = p ? { p: new THREE.Vector3(p[0], p[1], p[2]), t: new THREE.Vector3(tg![0], tg![1], tg![2]) } : null; }, setView: (v: "fpv" | "chase") => { view = v; },
+  freeView: (p: number[] | null, tg?: number[]) => { freeCam = p ? { p: new THREE.Vector3(p[0], p[1], p[2]), t: new THREE.Vector3(tg![0], tg![1], tg![2]) } : null; }, setView: (v: ViewMode) => { view = v; if (v === "orbit") { orbitYaw = Math.PI - 0.7; orbitPitch = 0.28; orbitDist = 6.2; orbitAuto = true; orbitSnap = true; } },
   time: (h?: number | null) => { if (h == null) dayNight.setAuto(); else dayNight.setManual(h, true); return { hour: dayNight.hour, mode: dayNight.mode }; },
   aerial: (on: boolean) => { world.setFar(on ? 1e5 : 470); scene.fog = on ? null : fog; },
   teleport: (laneId: string, s: number) => { const l = lanes.find((x) => x.id === laneId); if (l) spawn(l, s); }, lanes: () => lanes.map((l) => l.id) };

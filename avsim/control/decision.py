@@ -70,6 +70,8 @@ class DecisionParams:
     # Stopping-distance AEB on CLOSING speed (fall back to ego speed when unknown). With ego speed, the
     # ACC following gap lies inside the AEB envelope above ~30 km/h and normal following triggers AEB.
     aeb_relative_speed: bool = True
+    # Optional steering slew-rate limit (normalised steer units per second) to damp left/right wobble.
+    max_steer_rate: float | None = None
     baseline: BaselineParams = field(default_factory=BaselineParams)
 
     @classmethod
@@ -178,6 +180,9 @@ class DecisionEngine:
         raw = float(np.clip(delta / math.radians(agent.max_steering), -1.0, 1.0))
         c = self.ctrl
         steer = c.w_steer * c.prev_steer + (1 - c.w_steer) * raw
+        if self.p.max_steer_rate is not None and c.dt > 0:
+            max_step = self.p.max_steer_rate * c.dt
+            steer = float(np.clip(steer, c.prev_steer - max_step, c.prev_steer + max_step))
         c.prev_steer = steer
         return steer, dict(s=s, lateral=lateral, lookahead=ld, heading_error=alpha, target=target.tolist())
 

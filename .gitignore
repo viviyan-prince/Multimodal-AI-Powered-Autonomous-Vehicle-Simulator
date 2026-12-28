@@ -37,3 +37,4 @@ models/petaledge/*
 
 *.tsbuildinfo
 certs/
+face_voice_kit/.voice_cache/

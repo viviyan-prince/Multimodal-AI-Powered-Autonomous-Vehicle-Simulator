@@ -182,7 +182,7 @@ export function buildCar(paintHex = 0xf28a12): PlayerCar {
   db.add("p", new THREE.SphereGeometry(1, 16, 12), 0x15161b, 0.02, 1.0, 0.1, 0, 0, 0, 0.09, 0.075, 0.12);
   mesh(Batch.geo(db.b.p), vc, door); mesh(Batch.geo(db.b.c), chrome, door, false);
   const right = mesh(new THREE.CircleGeometry(1, 28), mglass(), door, false); right.position.set(-0.072, 1.0, 0.1); right.rotation.y = -Math.PI / 2; right.scale.set(0.105, 0.064, 1);
-  const setDoor = (v: number) => { door.rotation.y = -v * 1.15; };
+  const setDoor = (v: number) => { door.rotation.y = v * 1.15; };
 
   // lights
   const head = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.35, 1.1), toneMapped: false });

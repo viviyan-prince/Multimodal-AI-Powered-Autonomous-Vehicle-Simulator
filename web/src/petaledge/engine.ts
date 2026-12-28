@@ -2,11 +2,13 @@
 // Sound only; it never affects driving.
 import worklet from "./engine.worklet.js?raw";
 import { gearbox } from "../three/gearbox";
+import { soundGate } from "../three/main";
 import { pe } from "./store";
 
 let ctx: AudioContext | null = null, node: AudioWorkletNode | null = null, vol: GainNode | null = null;
 let on = false, pendingStart = -1e9;                      // pendingStart: a start-up the browser has not let us play yet
 let startedAt = -1e9, shiftSeen = 0, shiftAt = -1e9;
+soundGate.muted = pe.get().muted;
 
 async function init() {
   try {
@@ -20,20 +22,29 @@ async function init() {
 }
 function sync() {
   const running = ctx?.state === "running"; pe.set({ soundBlocked: !!ctx && !running });
-  if (running && on && node) { node.port.postMessage({ type: performance.now() - pendingStart < 8000 ? "start" : "run" }); pendingStart = -1e9; }
+  if (running && on && node && !pe.get().muted) { node.port.postMessage({ type: performance.now() - pendingStart < 8000 ? "start" : "run" }); pendingStart = -1e9; }
 }
-/** Browsers keep audio off until the page is clicked or a key is pressed (or the camera is in use). */
+/** Browsers keep audio off until explicitly enabled by the user (and never wake it while muted). */
 export const unlockSound = () => { void ctx?.resume(); };
-addEventListener("pointerdown", unlockSound); addEventListener("keydown", unlockSound);
+const autoUnlock = () => { if (!pe.get().muted) unlockSound(); };
+addEventListener("pointerdown", autoUnlock); addEventListener("keydown", autoUnlock);
 
-export function setMuted(m: boolean) { pe.set({ muted: m }); if (vol && ctx) vol.gain.setTargetAtTime(m ? 0 : 0.5, ctx.currentTime, 0.05); }
+export function setMuted(m: boolean) {
+  pe.set({ muted: m });
+  soundGate.muted = m;
+  if (vol && ctx) vol.gain.setTargetAtTime(m ? 0 : 0.5, ctx.currentTime, 0.05);
+  if (!m && on && node && ctx?.state === "running") {
+    node.port.postMessage({ type: performance.now() - pendingStart < 8000 ? "start" : "run" });
+    pendingStart = -1e9;
+  }
+}
 /** Call often; a start-up plays once per ignition change from off to on. */
 export function engineTick(ignition: boolean, startup: boolean, _kmh: number, _gear: string, pedal: number) {
   if (ignition !== on) {
     on = ignition;
     if (!on) { pendingStart = -1e9; node?.port.postMessage({ type: "stop" }); }
-    else if (node && ctx?.state === "running") { node.port.postMessage({ type: startup ? "start" : "run" }); if (startup) startedAt = performance.now(); }
-    else { pendingStart = startup ? performance.now() : -1e9; unlockSound(); }
+    else if (node && ctx?.state === "running" && !pe.get().muted) { node.port.postMessage({ type: startup ? "start" : "run" }); if (startup) startedAt = performance.now(); }
+    else { pendingStart = startup ? performance.now() : -1e9; if (!pe.get().muted) unlockSound(); }
   }
   if (!on || !node) return;
   if (gearbox.shifts !== shiftSeen) { shiftSeen = gearbox.shifts; shiftAt = performance.now(); node.port.postMessage({ type: "shift", dir: gearbox.lastShift }); }

@@ -9,7 +9,7 @@ export interface HudEvent { t: number; level: "info" | "warning" | "critical"; c
 export interface HudSnapshot {
   mode: "MANUAL" | "AUTOPILOT"; ignition: boolean; speedKmh: number; setKmh: number; gear: string;
   recovery: { active: boolean; state: string; reason: string; target_lane?: string | null } | null;
-  headlights: boolean; indicator: null | "left" | "right"; horn: boolean; camera: string;
+  headlights: boolean; indicator: null | "left" | "right"; horn: boolean; camera: string; doorOpen: boolean;
   recording: { active: boolean; id?: string; elapsed_s?: number }; controlledStop: boolean;
   turn: { state: string; direction: string | null; reason: string; yielding: boolean } | null; turnReq: string | null;
   ai: { link: string; detail: string; fps: number; inferMs: number | null; ageMs: number | null; rttMs: number;
@@ -80,9 +80,14 @@ function Controls({ s }: { s: HudSnapshot }) {
       <Btn label="− 5" name="set_speed" args={{ kmh: s.setKmh - 5 }} title="-: set speed" />
       <Btn label="Lights" name="headlights" active={s.headlights} title="L: headlights" />
       <Btn label="+ 5" name="set_speed" args={{ kmh: s.setKmh + 5 }} title="+: set speed" />
-      <Btn label="Camera" name="camera" title="C: driver / chase camera" />
+      <Btn label="Camera" name="camera" title="C: driver / chase / 360° camera" />
+      <Btn label={s.doorOpen ? "Close door" : "Open door"} name="door" active={s.doorOpen} title="Open or close the driver's door" />
       <Btn label={s.recording.active ? "■ Stop rec" : "● Record"} name="record" active={s.recording.active} title="R: record annotated AI video + telemetry + events" />
-      <Btn label="Status" name="status" title="Log the vehicle state" />
+      <div style={{ gridColumn: "1 / 4", display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 4 }}>
+        <Btn label="Driver" name="camera" args={{ view: "driver" }} active={s.camera === "driver"} title="Driver seat view" />
+        <Btn label="Chase" name="camera" args={{ view: "chase" }} active={s.camera === "chase"} title="Chase view" />
+        <Btn label="360° View" name="camera" args={{ view: "orbit" }} active={s.camera === "360"} title="360° orbit view (drag to rotate, scroll to zoom)" />
+      </div>
       <div style={{ gridColumn: "1 / 4", display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 4 }}>
         {(["P", "R", "N", "D"] as const).map((g) => (
           <Btn key={g} label={g} name="gear" args={{ position: g }} active={s.gear === g} title={`${{ P: "B", R: "V", N: "N", D: "F" }[g]}: gear ${g}`} />))}
@@ -129,6 +134,13 @@ function Hud() {
     <>
       {createPortal(<><Vehicle s={s} /><Controls s={s} /><EventLog s={s} /></>, document.getElementById("hudleft")!)}
       {createPortal(<AiPanel s={s} />, document.getElementById("hudright")!)}
+      {s.camera === "360" && (
+        <div style={{ position: "fixed", left: "50%", bottom: 16, transform: "translateX(-50%)", padding: "5px 14px", borderRadius: 999,
+          background: "rgba(10,12,15,.72)", border: "1px solid rgba(61,214,245,.45)", color: "#e8ecf1",
+          font: "600 11px Inter, system-ui, sans-serif", letterSpacing: ".03em", pointerEvents: "none", zIndex: 9 }}>
+          360° View · Drag to orbit · Scroll to zoom · Double-click to reset
+        </div>
+      )}
     </>
   );
 }
