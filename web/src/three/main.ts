@@ -169,31 +169,49 @@ export function manualAction(dt: number): Action {
   return { steer: drv.st, throttleBrake: drv.brk > 0.02 ? -drv.brk : drv.thr };
 }
 
-// ---------------- cameras (PetalBot driver-seat + chase smoothing) ----------------
+// ---------------- cameras (smooth damped chase + subtle natural driver head motion; AI camera unaffected) ----------------
 const cp = new THREE.Vector3(), ct = new THREE.Vector3(); let snap = true;
-function setCam(dt: number) {
+let chaseYaw = 0, headLat = 0, headLong = 0, headRoll = 0, roadPhase = 0;
+function wrapCamAngle(a: number) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+function setCam(dt: number, pose: { x: number; z: number; h: number; steer: number }) {
   if (view === "fpv") {
     car.g.updateMatrixWorld(true);
-    const eye = new THREE.Vector3(-0.2, 1.21, 0.37).applyMatrix4(car.tilt.matrixWorld);   // right-hand drive seat
-    const y = ego.h + ego.steer * 0.35, pt = -0.08;
-    cam.position.copy(eye); cam.lookAt(eye.x + Math.cos(y) * Math.cos(pt), eye.y + Math.sin(pt), eye.z - Math.sin(y) * Math.cos(pt));
+    const speedFactor = Math.min(1, Math.abs(ego.v) / 22);
+    const kH = 1 - Math.exp(-8 * dt);
+    headLat += (Math.max(-0.04, Math.min(0.04, ego.latAcc * 0.0045)) - headLat) * kH;
+    headLong += (Math.max(-0.035, Math.min(0.035, -ego.acc * 0.004)) - headLong) * kH;
+    headRoll += (Math.max(-0.025, Math.min(0.025, -ego.latAcc * 0.0028)) - headRoll) * kH;
+    roadPhase += dt * (4 + Math.abs(ego.v) * 0.55);
+    const bob = (Math.sin(roadPhase) * 0.0025 + Math.sin(roadPhase * 2.3) * 0.0012) * speedFactor;
+    const eye = new THREE.Vector3(-0.2 + headLong, 1.21 + bob, 0.37 + headLat).applyMatrix4(car.tilt.matrixWorld);   // right-hand drive seat
+    const y = pose.h + pose.steer * 0.32, pt = -0.08 + headLong * 0.45;
+    cam.position.copy(eye); cam.up.set(0, 1, 0);
+    cam.lookAt(eye.x + Math.cos(y) * Math.cos(pt), eye.y + Math.sin(pt), eye.z - Math.sin(y) * Math.cos(pt));
+    if (Math.abs(headRoll) > 1e-4) cam.rotateZ(headRoll);
     if (cam.fov !== 66) { cam.fov = 66; cam.near = 0.06; cam.updateProjectionMatrix(); }
     snap = true;
   } else if (view === "orbit") {
     if (orbitAuto && !orbitDrag) orbitYaw += dt * 0.35;
-    const a = ego.h + orbitYaw, ce = Math.cos(orbitPitch), se = Math.sin(orbitPitch);
-    const want = new THREE.Vector3(ego.x - Math.cos(a) * orbitDist * ce, Math.max(0.45, 0.9 + se * orbitDist), ego.z + Math.sin(a) * orbitDist * ce);
-    const at = new THREE.Vector3(ego.x, 0.85, ego.z);
+    const a = pose.h + orbitYaw, ce = Math.cos(orbitPitch), se = Math.sin(orbitPitch);
+    const want = new THREE.Vector3(pose.x - Math.cos(a) * orbitDist * ce, Math.max(0.45, 0.9 + se * orbitDist), pose.z + Math.sin(a) * orbitDist * ce);
+    const at = new THREE.Vector3(pose.x, 0.85, pose.z);
     const alpha = orbitSnap ? 1 : 1 - Math.exp(-10 * dt);
     cp.lerp(want, alpha); ct.lerp(at, alpha); orbitSnap = false; snap = true;
-    cam.position.copy(cp); cam.lookAt(ct);
+    cam.up.set(0, 1, 0); cam.position.copy(cp); cam.lookAt(ct);
     if (cam.fov !== 54) { cam.fov = 54; cam.near = 0.2; cam.updateProjectionMatrix(); }
   } else {
-    const D = 6.3 + Math.abs(ego.v) * 0.06, e = 0.3;
-    const want = new THREE.Vector3(ego.x - Math.cos(ego.h) * D * Math.cos(e), 1 + Math.sin(e) * D, ego.z + Math.sin(ego.h) * D * Math.cos(e));
-    const at = new THREE.Vector3(ego.x + Math.cos(ego.h) * 1.2, 1.05, ego.z - Math.sin(ego.h) * 1.2);
-    cp.lerp(want, snap ? 1 : 1 - Math.exp(-5 * dt)); ct.lerp(at, snap ? 1 : 1 - Math.exp(-12 * dt)); snap = false;
-    cam.position.copy(cp); cam.lookAt(ct);
+    if (snap) chaseYaw = pose.h;
+    chaseYaw += wrapCamAngle(pose.h - chaseYaw) * (snap ? 1 : 1 - Math.exp(-6.5 * dt));
+    const D = 6.3 + Math.abs(ego.v) * 0.065, e = 0.3;
+    const want = new THREE.Vector3(pose.x - Math.cos(chaseYaw) * D * Math.cos(e), 1 + Math.sin(e) * D, pose.z + Math.sin(chaseYaw) * D * Math.cos(e));
+    const look = pose.h + pose.steer * 0.28;
+    const at = new THREE.Vector3(pose.x + Math.cos(look) * 1.4, 1.05, pose.z - Math.sin(look) * 1.4);
+    cp.lerp(want, snap ? 1 : 1 - Math.exp(-7 * dt)); ct.lerp(at, snap ? 1 : 1 - Math.exp(-12 * dt)); snap = false;
+    cam.up.set(0, 1, 0); cam.position.copy(cp); cam.lookAt(ct);
     if (cam.fov !== 58) { cam.fov = 58; cam.near = 0.25; cam.updateProjectionMatrix(); }
   }
 }
@@ -238,7 +256,11 @@ export const link = AI_URL ? new AILink(AI_URL, () => ({ map: mapJson(), model: 
 async function aiTick(now: number) {
   if (aiBusy || now - lastAi < 50) return;
   lastAi = now; aiBusy = true;
+  // Keep AI camera strictly aligned with physics pose (unaffected by display interpolation / driver head motion)
+  const savedPos = car.g.position.clone(), savedRot = car.g.rotation.clone();
+  car.g.position.set(ego.x, 0, ego.z); car.g.rotation.y = ego.h; car.g.updateMatrixWorld(true);
   aiCam.mount(car.g); aiCam.render(scene); perf.ai.push(aiCam.lastMs);
+  car.g.position.copy(savedPos); car.g.rotation.copy(savedRot); car.g.updateMatrixWorld(true);
   const pose = { x: ego.x, z: ego.z, h: ego.h, v: ego.v, steer: ego.steer }, t = simT, camWorld = aiCam.cam.matrixWorld.clone(), odoCap = odo;
   lidar.scan(ego.x, ego.z, ego.h, obstacles()); perf.lidar.push(lidar.lastMs); drawRadar();
   const cloud = Array.from(lidar.cloud, (v) => Math.round(v * 1e4) / 1e4);
@@ -568,53 +590,60 @@ export const control: { source: (dt: number) => Action; mode: () => "MANUAL" | "
   alert: string | null; alertLevel: 0 | 1 | 2; aiStatus: string } =
   { source: (dt) => (apEngaged ? autoAction(dt) : manualWithAssist(dt)), mode: () => (apEngaged ? "AUTOPILOT" : "MANUAL"), accSetKmh: null, alert: null, alertLevel: 0, aiStatus: "AI camera 20 Hz · LiDAR 720 rays" };
 let lastAction: Action = { steer: 0, throttleBrake: 0 };
+const FIXED_DT = 1 / 60;
+let simAcc = 0;
+function stepSimulation(stepDt: number) {
+  simT += stepDt;
+  peds.step(stepDt, simT, ego, freeCam ? freeCam.t : cam.position, 110, false);
+  traffic.step(stepDt, simT, { x: ego.x, z: ego.z, h: ego.h, L: ego.L, W: ego.W, v: ego.v }, peds.peds.filter((p) => p.active));
+  nav.tick({ x: ego.x, z: ego.z, h: ego.h, v: ego.v }, stepDt, simT, apEngaged);
+  const struck = new Set<number>();
+  for (const c of traffic.cars) {
+    if (!c.visible || Math.abs(c.x - ego.x) > 12 || Math.abs(c.z - ego.z) > 12) continue;
+    if (!obbOverlap(ego.x, ego.z, ego.h, ego.L / 2, ego.W / 2, c.x, c.z, c.h, c.L / 2, c.W / 2)) continue;
+    struck.add(c.id);
+    if (!struckBy.has(c.id) && c.v > 0.5) {
+      evalEvent("collision", `struck by vehicle ${c.id} at ${(c.v * 3.6).toFixed(1)} km/h`);
+      logEvent("critical", "COLLISION", `Struck by a ${c.type.replace("_", " ")} at ${(c.v * 3.6).toFixed(1)} km/h`);
+      if (apEngaged) disengage("collision");
+    }
+  }
+  struckBy = struck;
+  if (link?.latest !== replySeen) {                    // odometer at the reply's capture time (one round trip ago)
+    replySeen = link?.latest; const rt = link?.rtt.length ? link.rtt[link.rtt.length - 1] / 1000 : 0.07;
+    replyOdo = capOdo.get(link?.latest?.seq ?? -1) ?? odo - Math.abs(ego.v) * Math.min(rt, 0.6);
+  }
+  if (!crashed) {
+    lastAction = control.source(stepDt);
+    gearbox.step(stepDt, ego.v, Math.max(0, lastAction.throttleBrake), Math.max(0, -lastAction.throttleBrake), ego.gear, veh.ignition);
+    const hit = ego.step(stepDt, lastAction, obstacles()); odo += Math.abs(ego.v) * stepDt;
+    if (hit && hit.speed > 0.5) {
+      evalEvent("collision", `${hit.kind}${hit.id != null ? " " + hit.id : ""} at ${(hit.speed * 3.6).toFixed(1)} km/h`);
+      const o = hit.kind === "vehicle" && hit.id != null ? traffic.cars.find((q) => q.id === hit.id) : undefined;
+      const rel = o ? Math.abs(Math.atan2(Math.sin(o.h - ego.h), Math.cos(o.h - ego.h))) : 0;
+      const how = !o ? "" : ` (${o.type.replace("_", " ")} ${rel < 0.5 ? "ahead, same direction" : rel > 2.6 ? "oncoming" : "crossing"}, ${(o.v * 3.6).toFixed(0)} km/h, lane ${o.lane?.id ?? "?"}; autopilot ${apEngaged ? "on" : "off"})`;
+      logEvent("critical", "COLLISION", `Collision with ${hit.kind} at ${(hit.speed * 3.6).toFixed(1)} km/h${how}`);
+    }
+    if (hit && (hit.kind === "vehicle" || hit.kind === "pedestrian") && hit.speed > 0.5) { crashed = true; disengage("collision"); msg("COLLISION"); setTimeout(() => { crashed = false; msg(""); }, 2500); }
+    if (veh.indicator && !apEngaged && !veh.turnReq && simT - veh.indicatorT > 20) veh.indicator = null;     // manual indicator self-cancel
+    evalTrack();
+  }
+  world.paintSignals(simT);
+}
 function frame(now: number) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   const tf = performance.now();
   if (!paused && !capturing) {
-    simT += dt;
-    peds.step(dt, simT, ego, freeCam ? freeCam.t : cam.position);
-    traffic.step(dt, simT, { x: ego.x, z: ego.z, h: ego.h, L: ego.L, W: ego.W, v: ego.v }, peds.peds.filter((p) => p.active));
-    nav.tick({ x: ego.x, z: ego.z, h: ego.h, v: ego.v }, dt, simT, apEngaged);
-    // a traffic vehicle driving into the (possibly stationary) player's car is a collision too
-    const struck = new Set<number>();
-    for (const c of traffic.cars) {
-      if (!c.visible || Math.abs(c.x - ego.x) > 12 || Math.abs(c.z - ego.z) > 12) continue;
-      if (!obbOverlap(ego.x, ego.z, ego.h, ego.L / 2, ego.W / 2, c.x, c.z, c.h, c.L / 2, c.W / 2)) continue;
-      struck.add(c.id);
-      if (!struckBy.has(c.id) && c.v > 0.5) {
-        evalEvent("collision", `struck by vehicle ${c.id} at ${(c.v * 3.6).toFixed(1)} km/h`);
-        logEvent("critical", "COLLISION", `Struck by a ${c.type.replace("_", " ")} at ${(c.v * 3.6).toFixed(1)} km/h`);
-        if (apEngaged) disengage("collision");
-      }
-    }
-    struckBy = struck;
-    if (link?.latest !== replySeen) {                    // odometer at the reply's capture time (one round trip ago)
-      replySeen = link?.latest; const rt = link?.rtt.length ? link.rtt[link.rtt.length - 1] / 1000 : 0.07;
-      replyOdo = capOdo.get(link?.latest?.seq ?? -1) ?? odo - Math.abs(ego.v) * Math.min(rt, 0.6);
-    }
-    if (!crashed) {
-      lastAction = control.source(dt);
-      gearbox.step(dt, ego.v, Math.max(0, lastAction.throttleBrake), Math.max(0, -lastAction.throttleBrake), ego.gear, veh.ignition);
-      const hit = ego.step(dt, lastAction, obstacles()); odo += Math.abs(ego.v) * dt;
-      if (hit && hit.speed > 0.5) {
-        evalEvent("collision", `${hit.kind}${hit.id != null ? " " + hit.id : ""} at ${(hit.speed * 3.6).toFixed(1)} km/h`);
-        const o = hit.kind === "vehicle" && hit.id != null ? traffic.cars.find((q) => q.id === hit.id) : undefined;
-        const rel = o ? Math.abs(Math.atan2(Math.sin(o.h - ego.h), Math.cos(o.h - ego.h))) : 0;
-        const how = !o ? "" : ` (${o.type.replace("_", " ")} ${rel < 0.5 ? "ahead, same direction" : rel > 2.6 ? "oncoming" : "crossing"}, ${(o.v * 3.6).toFixed(0)} km/h, lane ${o.lane?.id ?? "?"}; autopilot ${apEngaged ? "on" : "off"})`;
-        logEvent("critical", "COLLISION", `Collision with ${hit.kind} at ${(hit.speed * 3.6).toFixed(1)} km/h${how}`);
-      }
-      if (hit && (hit.kind === "vehicle" || hit.kind === "pedestrian") && hit.speed > 0.5) { crashed = true; disengage("collision"); msg("COLLISION"); setTimeout(() => { crashed = false; msg(""); }, 2500); }
-      if (veh.indicator && !apEngaged && !veh.turnReq && simT - veh.indicatorT > 20) veh.indicator = null;     // manual indicator self-cancel
-      evalTrack();
-    }
-    world.paintSignals(simT);
+    simAcc = Math.min(0.1, simAcc + dt);
+    while (simAcc >= FIXED_DT) { stepSimulation(FIXED_DT); simAcc -= FIXED_DT; }
   }
-  car.g.position.set(ego.x, 0, ego.z); car.g.rotation.y = ego.h;
-  car.tilt.rotation.set(ego.roll, 0, ego.pitch);
-  for (const w of car.wheels) { if (w.steer) w.steer.rotation.y = ego.steer; w.spin.rotation.z = -ego.wheelSpin; }
-  car.wheel.rotation.x = -(ego.steer / ego.maxSteer) * 2.4;
+  const alpha = paused || capturing ? 1 : simAcc / FIXED_DT;
+  const ip = ego.interp(alpha);
+  car.g.position.set(ip.x, ip.heave, ip.z); car.g.rotation.y = ip.h;
+  car.tilt.rotation.set(ip.roll, 0, ip.pitch);
+  for (const w of car.wheels) { if (w.steer) w.steer.rotation.y = ip.steer; w.spin.rotation.z = -ip.wheelSpin; }
+  car.wheel.rotation.x = -(ip.steer / ego.maxSteer) * 2.4;
   car.hands.visible = view === "fpv";
   const doorTarget = veh.doorOpen ? 1 : 0;
   if (doorPos !== doorTarget) {
@@ -630,15 +659,18 @@ function frame(now: number) {
     drawCluster(car.cluster.canvas, ds); car.cluster.tex.needsUpdate = true;
     drawCentre(car.centre.canvas, ego, ds, useNav.getState()); car.centre.tex.needsUpdate = true;
   }
-  dayNight.update(dt, ego.x, ego.z); sun.copy(dayNight.sun);
-  glow.update(traffic.cars, ego.x, ego.z, dayNight.night);
+  dayNight.update(dt, ip.x, ip.z); sun.copy(dayNight.sun);
+  glow.update(traffic.cars, ip.x, ip.z, dayNight.night, simT);
   if (dayNight.night > 0.55 && !veh.headlights && !lightsOverride && veh.ignition) { setHeadlights(true); autoLights = true; logEvent("info", "AUTO_HEADLIGHTS", "Headlights on automatically (night)"); }
   else if (dayNight.night < 0.3) { if (autoLights && veh.headlights) { setHeadlights(false); logEvent("info", "AUTO_HEADLIGHTS", "Headlights off automatically (daylight)"); } autoLights = false; lightsOverride = false; }
-  car.tail.color.setRGB(0.56 + 1.6 * dayNight.night, 0.06 + 0.1 * dayNight.night, 0.06 + 0.08 * dayNight.night);
-  sunLight.position.set(ego.x + sun.x * 120, sun.y * 120, ego.z + sun.z * 120); sunLight.target.position.set(ego.x, 0, ego.z);
-  setCam(dt);
+  const egoBraking = lastAction.throttleBrake < -0.05 || veh.emergency || (veh.stopReq && Math.abs(ego.v) < 0.2);
+  const tailGlow = egoBraking ? 2.8 : 0.56 + 1.6 * dayNight.night;
+  car.tail.color.setRGB(tailGlow, egoBraking ? 0.08 : 0.06 + 0.1 * dayNight.night, egoBraking ? 0.06 : 0.06 + 0.08 * dayNight.night);
+  sunLight.position.set(ip.x + sun.x * 120, sun.y * 120, ip.z + sun.z * 120); sunLight.target.position.set(ip.x, 0, ip.z);
+  setCam(dt, ip);
   if (freeCam) { cam.position.copy(freeCam.p); cam.lookAt(freeCam.t); if (cam.fov !== 50) { cam.fov = 50; cam.near = 0.2; cam.updateProjectionMatrix(); } }
-  traffic.sync(freeCam ? freeCam.t : cam.position);
+  peds.render(freeCam ? freeCam.t : cam.position, alpha, paused || capturing ? 0 : dt);
+  traffic.sync(freeCam ? freeCam.t : cam.position, 260, alpha);
   world.update(cam.position.x, cam.position.z);
   if (!capturing) {
     renderer.shadowMap.needsUpdate = true;

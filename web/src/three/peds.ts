@@ -18,6 +18,13 @@ export interface Ped {
   id: number; model: PedModel; obj: THREE.Object3D; mixer: THREE.AnimationMixer; walk: THREE.AnimationAction; idle: THREE.AnimationAction;
   from: Node | null; to: Node | null; prev: Node | null; edge: Edge | null; d: number; len: number; speed: number; lat: number;
   x: number; z: number; h: number; moving: boolean; visible: boolean; active: boolean; script?: ScriptedWalk;
+  prevX: number; prevZ: number; prevDispH: number; dispH: number; curSpeed: number;
+}
+function lerpAng(a: number, b: number, t: number): number {
+  let d = b - a;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
 }
 
 /** seconds since the vehicles on `axis` at junction (i, j) turned red (null if not red); mirrors street.signalState */
@@ -84,13 +91,19 @@ export class Pedestrians {
     const walk = mixer.clipAction(model.walk), idle = mixer.clipAction(model.idle);
     walk.play(); idle.play(); idle.weight = 0;
     walk.time = rnd() * model.walk.duration;
+    idle.time = rnd() * model.idle.duration;
     const starts = this.nodes.filter((n) => n.edges.some((e) => !e.cross));     // grid-edge corners only have crossings
     const from = starts[Math.floor(rnd() * starts.length)];
     const edges = from.edges.filter((e) => !e.cross);
     const edge = edges[Math.floor(rnd() * edges.length)];
+    const initH = Math.atan2(-(edge.to.z - from.z), edge.to.x - from.x);
     const ped: Ped = { id: 100000 + id, model, obj, mixer, walk, idle, from, to: edge.to, prev: null, edge, d: 0, len: 1, speed: 1.15 + rnd() * 0.35,
-      lat: (rnd() - 0.5) * 1.2, x: from.x, z: from.z, h: 0, moving: true, visible: true, active: true };
+      lat: (rnd() - 0.5) * 1.2, x: from.x, z: from.z, h: initH, moving: true, visible: true, active: true,
+      prevX: from.x, prevZ: from.z, prevDispH: initH, dispH: initH, curSpeed: 0 };
     ped.len = Math.hypot(edge.to.x - from.x, edge.to.z - from.z); ped.d = rnd() * ped.len;
+    const ux = (edge.to.x - from.x) / ped.len, uz = (edge.to.z - from.z) / ped.len;
+    ped.x = ped.prevX = from.x + ux * ped.d; ped.z = ped.prevZ = from.z + uz * ped.d;
+    ped.curSpeed = ped.speed;
     this.group.add(obj); this.peds.push(ped);
   }
 
@@ -107,22 +120,30 @@ export class Pedestrians {
     return pick;
   }
 
-  /** advance all pedestrians; ego = player position (scripted pedestrians trigger on it) */
-  step(dt: number, t: number, ego: { x: number; z: number }, cam: THREE.Vector3, maxDist = 110) {
+  /** advance all pedestrians on the simulation step; call render() per display frame for interpolation */
+  step(dt: number, t: number, ego: { x: number; z: number }, cam: THREE.Vector3, maxDist = 110, updateVisual = true) {
     for (const p of this.peds) {
       if (!p.active) { p.obj.visible = false; continue; }
+      p.prevX = p.x; p.prevZ = p.z; p.prevDispH = p.dispH;
       let moving = false;
+      let targetSpeed = 0;
       if (p.script) {
         const s = p.script;
         if (!s.started && s.trigger(ego)) s.started = true;
-        if (s.started && s.done < s.dist) { s.done = Math.min(s.dist, s.done + s.speed * dt); moving = true; }
+        if (s.started && s.done < s.dist) { targetSpeed = s.speed; moving = true; }
+        p.curSpeed += (targetSpeed - p.curSpeed) * Math.min(1, dt * 6);
+        if (moving) s.done = Math.min(s.dist, s.done + p.curSpeed * dt);
         p.x = s.x0 + s.dx * s.done; p.z = s.z0 + s.dz * s.done; p.h = Math.atan2(-s.dz, s.dx);
       } else if (p.edge) {
-        const spd = p.edge.cross ? Math.max(p.speed, 1.55) : p.speed;
-        p.d += spd * dt; moving = true;
+        targetSpeed = p.edge.cross ? Math.max(p.speed, 1.55) : p.speed;
+        moving = true;
+        p.curSpeed += (targetSpeed - p.curSpeed) * Math.min(1, dt * 5);
+        p.d += p.curSpeed * dt;
         if (p.d >= p.len) {
           p.prev = p.from; p.from = p.to; p.d = 0; p.edge = null;
         }
+      } else {
+        p.curSpeed += (0 - p.curSpeed) * Math.min(1, dt * 6);
       }
       if (!p.script && !p.edge) {
         const e = this.nextEdge(p, t);
@@ -133,17 +154,36 @@ export class Pedestrians {
         const lat = p.edge.cross ? p.lat * 0.8 : p.lat;
         p.x = p.from.x + ux * p.d + lx * lat; p.z = p.from.z + uz * p.d + lz * lat; p.h = Math.atan2(-uz, ux);
       } else if (!p.script && p.from) { p.x = p.from.x; p.z = p.from.z; }
+      p.dispH = lerpAng(p.dispH, p.h, Math.min(1, dt * 6.5));
       p.moving = moving;
-      const near = Math.hypot(p.x - cam.x, p.z - cam.z) < maxDist;
-      p.visible = near; p.obj.visible = near;
-      if (!near) continue;
-      const onRoadNow = this.onCarriageway(p.x, p.z);
-      p.obj.position.set(p.x, onRoadNow ? 0 : KERB_H, p.z); p.obj.rotation.y = p.h + Math.PI / 2;     // models face +Z
-      const w = moving ? 1 : 0;
-      p.walk.weight += (w - p.walk.weight) * Math.min(1, dt * 8); p.idle.weight = 1 - p.walk.weight;
-      p.walk.timeScale = moving ? (p.script ? p.script.speed : p.speed) / 1.3 : 1;
-      p.mixer.update(dt);
+      if (updateVisual) this.updatePedVisual(p, 1, dt, cam, maxDist);
     }
+  }
+
+  /** interpolate pedestrian poses and advance blend/walk animations once per display frame */
+  render(cam: THREE.Vector3, alpha: number, dt: number, maxDist = 110) {
+    const t = Math.max(0, Math.min(1, alpha));
+    for (const p of this.peds) {
+      if (!p.active) { p.obj.visible = false; continue; }
+      this.updatePedVisual(p, t, dt, cam, maxDist);
+    }
+  }
+
+  private updatePedVisual(p: Ped, alpha: number, dt: number, cam: THREE.Vector3, maxDist: number) {
+    const rx = p.prevX + (p.x - p.prevX) * alpha;
+    const rz = p.prevZ + (p.z - p.prevZ) * alpha;
+    const rh = lerpAng(p.prevDispH, p.dispH, alpha);
+    const near = Math.hypot(rx - cam.x, rz - cam.z) < maxDist;
+    p.visible = near; p.obj.visible = near;
+    if (!near) return;
+    const onRoadNow = this.onCarriageway(rx, rz);
+    p.obj.position.set(rx, onRoadNow ? 0 : KERB_H, rz); p.obj.rotation.y = rh + Math.PI / 2;     // models face +Z
+    const speedRatio = Math.min(1.5, Math.max(0, p.curSpeed / 1.3));
+    const wTarget = p.moving ? Math.min(1, speedRatio + 0.15) : 0;
+    p.walk.weight += (wTarget - p.walk.weight) * Math.min(1, dt * 6);
+    p.idle.weight = 1 - p.walk.weight;
+    p.walk.timeScale = Math.max(0.2, speedRatio);
+    p.mixer.update(dt);
   }
 
   private onCarriageway(x: number, z: number) {

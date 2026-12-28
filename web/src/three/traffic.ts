@@ -20,7 +20,33 @@ export interface Car {
   cleared: Junction | null;  // junction this car has been released into (stop / give-way done)
   waitT: number;             // time stopped at a stop line
   prevLane: Lane;            // to detect lanes set from outside (scenarios)
+  // Smooth animation state (does not alter physics / collision boxes)
+  prevX: number; prevZ: number; prevH: number;
+  dispH: number; prevDispH: number;
+  acc: number; latAcc: number;
+  pitch: number; pitchV: number; prevPitch: number;
+  roll: number; rollV: number; prevRoll: number;
+  odo: number; prevOdo: number;
+  wheelSteer: number; prevWheelSteer: number;
+  braking: boolean; turnSignal: -1 | 0 | 1;
 }
+
+interface SuspSpec { kP: number; cP: number; gP: number; kR: number; cR: number; gR: number; leanIn: boolean; maxR: number }
+const SUSP: Record<string, SuspSpec> = {
+  bus: { kP: 12, cP: 4.0, gP: 0.009, kR: 13, cR: 4.2, gR: 0.017, leanIn: false, maxR: 0.09 },
+  truck: { kP: 12, cP: 4.0, gP: 0.009, kR: 13, cR: 4.2, gR: 0.017, leanIn: false, maxR: 0.09 },
+  suv: { kP: 18, cP: 5.4, gP: 0.0075, kR: 20, cR: 5.8, gR: 0.015, leanIn: false, maxR: 0.085 },
+  pickup: { kP: 18, cP: 5.4, gP: 0.0075, kR: 20, cR: 5.8, gR: 0.015, leanIn: false, maxR: 0.085 },
+  auto_rickshaw: { kP: 20, cP: 5.8, gP: 0.007, kR: 22, cR: 6.2, gR: 0.016, leanIn: false, maxR: 0.1 },
+  motorcycle: { kP: 28, cP: 7.5, gP: 0.006, kR: 24, cR: 6.8, gR: 0.095, leanIn: true, maxR: 0.44 },
+  default: { kP: 25, cP: 7.0, gP: 0.006, kR: 28, cR: 7.4, gR: 0.012, leanIn: false, maxR: 0.075 },
+};
+function wrapA(a: number): number {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+function lerpA(a: number, b: number, t: number): number { return a + wrapA(b - a) * t; }
 const MIX: [string, number][] = [["sedan", 0.22], ["hatchback", 0.22], ["suv", 0.12], ["auto_rickshaw", 0.14],
   ["motorcycle", 0.15], ["pickup", 0.05], ["truck", 0.05], ["bus", 0.05]];
 const V0: Record<string, number> = { sedan: 12.5, hatchback: 12, suv: 12.5, pickup: 11.5, truck: 9, bus: 9.5, auto_rickshaw: 8.5, motorcycle: 12 };
@@ -61,8 +87,11 @@ export class Traffic {
       const c: Car = { id: id++, type, model, lane: spot.lane, s: spot.s, v: V0[type] * 0.6, v0: V0[type] * (0.85 + rnd() * 0.25),
         L: model.v.L, W: model.v.W, paint: new THREE.Color(pal[Math.floor(rnd() * pal.length)]), inst: -1,
         offLeft: type === "motorcycle" || type === "auto_rickshaw" ? 0.6 : (rnd() - 0.5) * 0.3, x: 0, z: 0, h: spot.lane.heading, visible: true,
-        conn: null, u: 0, cleared: null, waitT: 0, prevLane: spot.lane };
-      this.place(c); this.cars.push(c);
+        conn: null, u: 0, cleared: null, waitT: 0, prevLane: spot.lane,
+        prevX: 0, prevZ: 0, prevH: spot.lane.heading, dispH: spot.lane.heading, prevDispH: spot.lane.heading,
+        acc: 0, latAcc: 0, pitch: 0, pitchV: 0, prevPitch: 0, roll: 0, rollV: 0, prevRoll: 0,
+        odo: 0, prevOdo: 0, wheelSteer: 0, prevWheelSteer: 0, braking: false, turnSignal: 0 };
+      this.place(c); this.snapPrev(c); this.cars.push(c);
     }
   }
 
@@ -81,6 +110,13 @@ export class Traffic {
   private place(c: Car) {
     if (c.conn) { const q = connectorPoint(c.conn, c.u); c.x = q.x; c.z = q.z; c.h = q.h; return; }
     const p = lanePoint(c.lane, c.s, c.offLeft); c.x = p.x; c.z = p.y; c.h = laneHeading(c.lane, c.s);
+  }
+  private snapPrev(c: Car) {
+    c.prevX = c.x; c.prevZ = c.z; c.prevH = c.h; c.dispH = c.h; c.prevDispH = c.h;
+    c.acc = 0; c.latAcc = 0; c.pitch = 0; c.pitchV = 0; c.prevPitch = 0;
+    c.roll = 0; c.rollV = 0; c.prevRoll = 0;
+    c.prevOdo = c.odo; c.wheelSteer = 0; c.prevWheelSteer = 0;
+    c.braking = false; c.turnSignal = 0;
   }
 
   /** advance traffic; ego = player's car footprint for "stop for the player" */
@@ -104,7 +140,10 @@ export class Traffic {
     const firstAfter = (lane: Lane, s: number) => (byLane.get(lane) ?? []).find((q) => q.s >= s) ?? null;
 
     for (const c of visible) {
-      if (c.parked) { c.v = 0; this.place(c); c.prevLane = c.lane; continue; }
+      c.prevX = c.x; c.prevZ = c.z; c.prevH = c.h;
+      c.prevDispH = c.dispH; c.prevPitch = c.pitch; c.prevRoll = c.roll;
+      c.prevOdo = c.odo; c.prevWheelSteer = c.wheelSteer;
+      if (c.parked) { c.v = 0; c.acc = 0; c.wheelSteer = 0; c.braking = false; c.turnSignal = 0; this.place(c); c.prevLane = c.lane; continue; }
       let gap = 1e9, dv = 0;
       const lead = (g: number, v: number) => { if (g < gap) { gap = Math.max(g, 0.1); dv = c.v - v; } };
       const hold = (d: number) => lead(d + 1.8, 0);           // IDM keeps s0 = 2.2 m: stop ~0.4 m before the line
@@ -155,14 +194,18 @@ export class Traffic {
           this.control(c, ap, plan?.conn ?? null, t, dt, hold, visible, byLane, byConn);
         }
       }
-      // ---- IDM ----
+      // ---- IDM (with smoothed acceleration for natural stops/starts) ----
       const a = 1.6, bc = 2.2, s0 = 2.2, T = 1.3;
       const v0 = c.conn ? Math.min(c.v0, c.conn.jn.type === "roundabout" ? 7.5 : 8.5) : c.lane.arc ? Math.min(c.v0, 10) : Math.min(c.v0, c.lane.kmh / 3.6 + 1);
       const sStar = s0 + Math.max(0, c.v * T + (c.v * dv) / (2 * Math.sqrt(a * bc)));
-      const acc = a * (1 - Math.pow(c.v / v0, 4) - Math.pow(sStar / Math.max(gap, 0.1), 2));
-      c.v = Math.max(0, c.v + Math.max(-8, acc) * dt);
+      const rawAcc = Math.max(-8, a * (1 - Math.pow(c.v / v0, 4) - Math.pow(sStar / Math.max(gap, 0.1), 2)));
+      c.acc += (rawAcc - c.acc) * Math.min(1, dt * 8);
+      c.v = Math.max(0, c.v + c.acc * dt);
+      if (c.v < 0.02 && rawAcc < 0) c.v = 0;
+      const oldH = c.h;
       // ---- move ----
       const ds = c.v * dt;
+      c.odo += ds;
       if (c.conn) {
         c.u += ds;
         if (c.u >= c.conn.length) { const cn = c.conn; c.lane = cn.to; c.s = cn.sTo + (c.u - cn.length); c.conn = null; c.plan = undefined; c.cleared = null; }
@@ -172,10 +215,31 @@ export class Traffic {
         if (pc && c.s >= pc.sFrom) { c.conn = pc; c.u = c.s - pc.sFrom; c.plan = undefined; }
         else if (c.s > c.lane.length) {
           if (c.lane.next) { c.s -= c.lane.length; c.lane = c.lane.next; c.plan = undefined; c.cleared = null; }
-          else this.respawn(c);                                              // lane end with no way on (should not happen)
+          else { this.respawn(c); continue; }                                 // lane end with no way on (should not happen)
         }
       }
       this.place(c); c.prevLane = c.lane;
+      // ---- smooth displayed heading, suspension springs, lean & lights ----
+      const hDiff = wrapA(c.h - c.dispH);
+      c.dispH = wrapA(c.dispH + hDiff * Math.min(1, dt * 10));
+      const yawRate = wrapA(c.h - oldH) / Math.max(dt, 1e-4);
+      const wb = Math.max(1.5, c.L * 0.62);
+      const rawSteer = c.v > 0.25 ? Math.max(-0.48, Math.min(0.48, Math.atan((wb * yawRate) / Math.max(c.v, 0.5)))) : 0;
+      c.wheelSteer += (rawSteer - c.wheelSteer) * Math.min(1, dt * 8);
+      const rawLat = Math.max(-9, Math.min(9, c.v * yawRate));
+      c.latAcc += (rawLat - c.latAcc) * Math.min(1, dt * 7);
+      const sp = SUSP[c.type] ?? SUSP.default;
+      const targetP = Math.max(-0.075, Math.min(0.075, c.acc * sp.gP));
+      const targetR = sp.leanIn
+        ? Math.max(-sp.maxR, Math.min(sp.maxR, -Math.atan2(c.latAcc, 9.81)))
+        : Math.max(-sp.maxR, Math.min(sp.maxR, c.latAcc * sp.gR));
+      c.pitchV += ((targetP - c.pitch) * sp.kP - c.pitchV * sp.cP) * dt; c.pitch += c.pitchV * dt;
+      c.rollV += ((targetR - c.roll) * sp.kR - c.rollV * sp.cR) * dt; c.roll += c.rollV * dt;
+      c.braking = rawAcc < -0.65 || (c.v < 0.35 && gap < 18);
+      if (c.conn?.turn === "left") c.turnSignal = -1;
+      else if (c.conn?.turn === "right") c.turnSignal = 1;
+      else if (c.plan?.conn && c.plan.conn.sFrom - c.s < 28) c.turnSignal = c.plan.conn.turn === "left" ? -1 : c.plan.conn.turn === "right" ? 1 : 0;
+      else c.turnSignal = 0;
     }
     // keep the fleet around the player
     this.respawnT -= dt;
@@ -189,7 +253,7 @@ export class Traffic {
     const spot = this.freeSpot(SPAWN_R0, SPAWN_R1, 25) ?? this.freeSpot(120, 460, 20);
     if (!spot) return;
     Object.assign(c, { lane: spot.lane, s: spot.s, conn: null, u: 0, plan: undefined, cleared: null, waitT: 0, v: c.v0 * 0.7, prevLane: spot.lane });
-    this.place(c);
+    this.place(c); this.snapPrev(c);
   }
   private ahead(c: Car, q: Car) { return (q.x - c.x) * Math.cos(c.h) - (q.z - c.z) * Math.sin(c.h) > 0; }
 
@@ -281,15 +345,23 @@ export class Traffic {
     });
   }
 
-  /** write instance matrices (visible vehicles packed; c.inst = instance index within its model) */
-  sync(camPos: THREE.Vector3, maxDist = 260) {
+  /** write instance matrices (visible vehicles packed; interpolated between fixed steps) */
+  sync(camPos: THREE.Vector3, maxDist = 260, alpha = 1) {
+    const t = Math.max(0, Math.min(1, alpha));
     this.fleet.begin();
     for (const c of this.cars) {
       c.inst = -1;
       if (!c.visible || Math.hypot(c.x - camPos.x, c.z - camPos.z) > maxDist) continue;
-      this.p.set(c.x, 0, c.z); this.q.setFromEuler(this.e.set(0, c.h, 0));
+      const rx = c.prevX + (c.x - c.prevX) * t;
+      const rz = c.prevZ + (c.z - c.prevZ) * t;
+      const rh = lerpA(c.prevDispH, c.dispH, t);
+      const rp = c.prevPitch + (c.pitch - c.prevPitch) * t;
+      const rr = c.prevRoll + (c.roll - c.prevRoll) * t;
+      const rodo = c.prevOdo + (c.odo - c.prevOdo) * t;
+      const rsteer = c.prevWheelSteer + (c.wheelSteer - c.prevWheelSteer) * t;
+      this.p.set(rx, 0, rz); this.q.setFromEuler(this.e.set(rr, rh, rp, "YXZ"));
       this.m.compose(this.p, this.q, this.sc);
-      c.inst = this.fleet.push(c.model, this.m, c.model.tint ? c.paint : null);
+      c.inst = this.fleet.push(c.model, this.m, c.model.tint ? c.paint : null, rodo, rsteer);
     }
     this.fleet.commit();
   }

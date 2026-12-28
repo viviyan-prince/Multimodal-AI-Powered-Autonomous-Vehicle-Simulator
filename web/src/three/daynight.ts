@@ -113,9 +113,10 @@ export class DayNight {
   }
 }
 
-/** additive head / tail light glows for the instanced traffic fleet (night only; 4 quads per vehicle) */
+/** additive head / tail / brake / indicator glows for the instanced traffic fleet */
 export class VehicleGlow {
   private head: THREE.InstancedMesh; private tail: THREE.InstancedMesh;
+  private brake: THREE.InstancedMesh; private blink: THREE.InstancedMesh;
   private m = new THREE.Matrix4(); private q = new THREE.Quaternion(); private e = new THREE.Euler(); private p = new THREE.Vector3(); private s = new THREE.Vector3();
   constructor(scene: THREE.Scene, max: number) {
     const tex = (() => {
@@ -125,28 +126,54 @@ export class VehicleGlow {
     })();
     const mk = (col: number) => new THREE.MeshBasicMaterial({ map: tex, color: col, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
     const geo = new THREE.PlaneGeometry(1, 1).rotateY(Math.PI / 2);               // faces +x (vehicle forward in local frame)
-    this.head = new THREE.InstancedMesh(geo, mk(0xfff4dc), max * 2); this.tail = new THREE.InstancedMesh(geo.clone().rotateY(Math.PI), mk(0xff2a1a), max * 2);
-    for (const im of [this.head, this.tail]) { im.frustumCulled = false; im.count = 0; im.renderOrder = 2; scene.add(im); }
+    const rear = geo.clone().rotateY(Math.PI);
+    this.head = new THREE.InstancedMesh(geo, mk(0xfff4dc), max * 2);
+    this.tail = new THREE.InstancedMesh(rear, mk(0xff2a1a), max * 2);
+    this.brake = new THREE.InstancedMesh(rear, mk(0xff2414), max * 2);
+    this.blink = new THREE.InstancedMesh(geo, mk(0xffa41b), max * 2);
+    for (const im of [this.head, this.tail, this.brake, this.blink]) { im.frustumCulled = false; im.count = 0; im.renderOrder = 2; scene.add(im); }
   }
-  update(cars: { x: number; z: number; h: number; L: number; W: number; visible: boolean; type: string }[], ex: number, ez: number, night: number) {
-    if (night < 0.05) { this.head.count = this.tail.count = 0; return; }
-    let nh = 0, nt = 0;
+  update(cars: { id?: number; x: number; z: number; h: number; L: number; W: number; visible: boolean; type: string; braking?: boolean; turnSignal?: -1 | 0 | 1 }[], ex: number, ez: number, night: number, simT = 0) {
+    let nh = 0, nt = 0, nb = 0, nk = 0;
+    const showNight = night >= 0.05;
     (this.head.material as THREE.MeshBasicMaterial).opacity = (this.tail.material as THREE.MeshBasicMaterial).opacity = Math.min(1, night * 1.3);
+    (this.brake.material as THREE.MeshBasicMaterial).opacity = showNight ? 1.0 : 0.72;
+    (this.blink.material as THREE.MeshBasicMaterial).opacity = showNight ? 1.0 : 0.85;
     for (const c of cars) {
       if (!c.visible || Math.abs(c.x - ex) > 180 || Math.abs(c.z - ez) > 180) continue;
       const one = c.type === "motorcycle", hw = one ? 0 : c.W / 2 - 0.3, size = one ? 0.55 : 0.7;
       this.q.setFromEuler(this.e.set(0, c.h, 0));
       const fx = Math.cos(c.h), fz = -Math.sin(c.h), lx = fz, lz = -fx;
-      for (const side of one ? [0] : [-1, 1]) {
-        this.s.set(size, size * 0.8, size);
-        this.p.set(c.x + fx * (c.L / 2 + 0.05) + lx * side * hw, 0.75, c.z + fz * (c.L / 2 + 0.05) + lz * side * hw);
-        this.head.setMatrixAt(nh++, this.m.compose(this.p, this.q, this.s));
-        this.s.set(size * 0.75, size * 0.6, size * 0.75);
-        this.p.set(c.x - fx * (c.L / 2 + 0.05) + lx * side * hw, 0.85, c.z - fz * (c.L / 2 + 0.05) + lz * side * hw);
-        this.tail.setMatrixAt(nt++, this.m.compose(this.p, this.q, this.s));
+      if (showNight) {
+        for (const side of one ? [0] : [-1, 1]) {
+          this.s.set(size, size * 0.8, size);
+          this.p.set(c.x + fx * (c.L / 2 + 0.05) + lx * side * hw, 0.75, c.z + fz * (c.L / 2 + 0.05) + lz * side * hw);
+          this.head.setMatrixAt(nh++, this.m.compose(this.p, this.q, this.s));
+          this.s.set(size * 0.75, size * 0.6, size * 0.75);
+          this.p.set(c.x - fx * (c.L / 2 + 0.05) + lx * side * hw, 0.85, c.z - fz * (c.L / 2 + 0.05) + lz * side * hw);
+          this.tail.setMatrixAt(nt++, this.m.compose(this.p, this.q, this.s));
+        }
+      }
+      if (c.braking) {
+        for (const side of one ? [0] : [-1, 1]) {
+          this.s.set(size * 0.92, size * 0.72, size * 0.92);
+          this.p.set(c.x - fx * (c.L / 2 + 0.08) + lx * side * hw, 0.85, c.z - fz * (c.L / 2 + 0.08) + lz * side * hw);
+          this.brake.setMatrixAt(nb++, this.m.compose(this.p, this.q, this.s));
+        }
+      }
+      if (c.turnSignal && (((simT + (c.id ?? 0) * 0.37) % 0.68) < 0.34)) {
+        const side = c.turnSignal < 0 ? 1 : -1;
+        const bhw = one ? 0.16 : c.W / 2 - 0.18;
+        this.s.set(0.46, 0.42, 0.46);
+        this.p.set(c.x + fx * (c.L / 2 + 0.08) + lx * side * bhw, 0.72, c.z + fz * (c.L / 2 + 0.08) + lz * side * bhw);
+        this.blink.setMatrixAt(nk++, this.m.compose(this.p, this.q, this.s));
+        this.p.set(c.x - fx * (c.L / 2 + 0.08) + lx * side * bhw, 0.78, c.z - fz * (c.L / 2 + 0.08) + lz * side * bhw);
+        this.q.setFromEuler(this.e.set(0, c.h + Math.PI, 0));
+        this.blink.setMatrixAt(nk++, this.m.compose(this.p, this.q, this.s));
       }
     }
-    this.head.count = nh; this.tail.count = nt;
+    this.head.count = nh; this.tail.count = nt; this.brake.count = nb; this.blink.count = nk;
     this.head.instanceMatrix.needsUpdate = this.tail.instanceMatrix.needsUpdate = true;
+    this.brake.instanceMatrix.needsUpdate = this.blink.instanceMatrix.needsUpdate = true;
   }
 }
