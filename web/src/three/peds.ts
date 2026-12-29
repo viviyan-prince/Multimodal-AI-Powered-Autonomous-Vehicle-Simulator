@@ -38,6 +38,7 @@ export class Pedestrians {
   nodes: Node[] = [];
   models: PedModel[] = [];
   group = new THREE.Group();
+  private matCache = new Map<string, THREE.MeshStandardMaterial>();
 
   static async load(parent: THREE.Object3D, count: number): Promise<Pedestrians> {
     const p = new Pedestrians();
@@ -80,10 +81,21 @@ export class Pedestrians {
     obj.scale.setScalar(s);
     // frustum culling with a generous bind-pose sphere (walk/idle stay close to the bind pose): off-screen
     // pedestrians are skipped in the main, AI-camera and shadow passes instead of being skinned every pass
+    // Diverse subtle clothing tint variation so crowd figures don't look cloned
+    const clothTints = [0xffffff, 0xe8dfd1, 0xd8e2ec, 0xf0d8d2, 0xdce6d4, 0xccc6be];
+    const tintIdx = id % clothTints.length;
+    const pTint = new THREE.Color(clothTints[tintIdx]);
     obj.updateMatrixWorld(true);
     obj.traverse((o) => {
       const m = o as THREE.SkinnedMesh; if (!(m as THREE.Mesh).isMesh) return;
       m.castShadow = true; m.frustumCulled = true;
+      if (m.material && (m.material as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+        const orig = m.material as THREE.MeshStandardMaterial;
+        const cKey = `${model.file}|${orig.uuid}|${tintIdx}`;
+        let cached = this.matCache.get(cKey);
+        if (!cached) { cached = orig.clone(); cached.color.multiply(pTint); this.matCache.set(cKey, cached); }
+        m.material = cached;
+      }
       if (m.isSkinnedMesh) { m.computeBoundingSphere(); m.boundingSphere!.radius *= 1.6; }
       else { m.geometry.computeBoundingSphere(); }
     });
@@ -116,7 +128,7 @@ export class Pedestrians {
     this.group.add(obj); this.peds.push(ped);
   }
 
-  private nextEdge(p: Ped, t: number): Edge | null {
+  private nextEdge(p: Ped, t: number, ego?: { x: number; z: number }): Edge | null {
     const at = p.from!;
     const back = (e: Edge) => e.to === p.prev;
     let opts = at.edges.filter((e) => !back(e));
@@ -125,6 +137,8 @@ export class Pedestrians {
     if (pick.cross) {
       const el = redElapsed(pick.cross.i, pick.cross.j, pick.cross.axis, t);
       if (el === null || el > 3.5) return null;                      // wait at the kerb for the next pedestrian phase
+      // Check approaching ego vehicle before stepping off the kerb!
+      if (ego && Math.hypot(ego.x - p.x, ego.z - p.z) < 16) return null;
     }
     return pick;
   }
@@ -155,7 +169,7 @@ export class Pedestrians {
         p.curSpeed += (0 - p.curSpeed) * Math.min(1, dt * 6);
       }
       if (!p.script && !p.edge) {
-        const e = this.nextEdge(p, t);
+        const e = this.nextEdge(p, t, ego);
         if (e) { p.edge = e; p.to = e.to; p.len = Math.hypot(e.to.x - p.from!.x, e.to.z - p.from!.z); p.d = 0; }
       }
       if (!p.script && p.edge && p.from && p.to) {

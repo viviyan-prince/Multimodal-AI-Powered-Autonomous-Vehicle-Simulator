@@ -142,3 +142,52 @@ Implemented immediate surround clearance gating for route maneuvers, ego-motion 
 - Roundabout route tracking uses local lookahead for all ring connectors, smooth taper from ego to route, metre-spaced path samples, smoothed physical curvature and a distance-aware approach speed profile. Kerb protection first tries reduced acceleration before full braking. All 30 roundabout connectors now pass closed-loop browser physics from a 0.42 m initial lateral offset with a 105 km/h setpoint (test environment, not overriding mapped road speed limits in the simulator).
 - Signal pixel recognition tolerates JPEG / tone-mapped colour desaturation and intermittent valid frames. Three green votes are still required, including a recent green; red/amber invalidates earlier green votes. Confirmed static signal-head projection visibility at the stopped pose for all 53 approach lanes. Unknown/red still require stopping; no simulator traffic-light phase is injected.
 - Validation: 86 tests passed, 1 deselected (exhaustive 216-city-left-turn sweep). Includes real local YOLO WebSocket inference, all 30 roundabout connector closed-loop test, 53 signal approach visibility checks, synthetic JPEG signal recognition, manual AEB, adjacent oncoming traffic and crossing traffic. TypeScript typecheck and production build passed (large chunk warning). Full live city replay not performed. Saved all changes locally, no commit or push. Restart backend and refresh simulator before retesting.
+
+## 17. AAA Photorealism, Weather, Audio & Performance Pass (`visual-realism-v3`, 29 December 2026)
+
+**Branch:** `visual-realism-v3` (branched from `backup/wip`, base Hero Street v1 commit `341ee38`).  
+**Git status:** Committed locally on `visual-realism-v3` (**not pushed to GitHub**; `models/petaledge/face.pxe` never committed). Pre-existing concurrent safety diffs in `avsim/fusion/{scene,tracking}.py`, `avsim/server/threejs_bridge.py`, `tests/{test_aeb_fixes,test_side_lane,test_threejs_pipeline}.py`, `tests/three_braking.ts`, and `reports/test_baseline_*.json` were left intact and **not** mixed into this commit.
+
+### Implemented Changes
+- **Environment & Hero Street (`web/src/three/heroStreet.ts`, `web/src/three/kit.ts`, `web/src/three/daynight.ts`, `web/src/three/atmosphere.ts`):**
+  - Dual-blended Poly Haven CC0 2K PBR asphalt (`asphalt_02` + `asphalt_04`), concrete pavers, plaster walls, faded chipped markings, hairline cracks, potholes, oil stains, feathered irregular bitumen repair patches (replaced sharp rectangular edges), black-yellow kerbs flush at `|z| >= 7.50 m`, cast-iron drains, and kerbside sand drifts.
+  - 2–5 storey buildings with inset windows, grilles, chhajjas, balconies, AC units, Sintex tanks, rolling shutters, awnings, muted stocked shop interiors, posters, electric poles/transformer drops, sagging catenary wires, tea stalls, produce carts, sculpted parked scooters, barricades, litter, and wind-swaying dusty olive neem trees (`WEATHER_TIME`).
+  - Snapped the `MARINA AVE · BUS STOP 14` route board directly onto the procedural bus shelter back glass via `worldColliders`.
+  - Softened night `windowMats` emissive glow (`0.72 -> 0.46`), `signMats` (`0.42 -> 0.36`), overhead `PointLight` wash (`38 -> 26`), and `poolMat` opacity (`0.28 -> 0.22`) for richer dark urban night contrast without bloom blowout.
+  - Shared scooter geometries/materials (`makeScooterMats`) and cached blade-sign materials (`bladeMatCache`) for draw-call batching.
+- **Dynamic Weather & Windshield (`web/src/three/weather.ts`, `web/src/three/kit.ts`):**
+  - `clear | cloudy | rain` modes (`KeyY` or top-centre pill) driving shared uniforms `WEATHER_TIME` and `WEATHER_WETNESS` (darkening + smooth puddle roughness reflections on asphalt).
+  - Slanted falling rain streaks (`2200` on High/Ultra), tyre spray / dry dust plumes, and drifting clouds.
+  - Functional windshield wipers (`order: "ZYX"`, rake `+0.95 rad`) and crisp refractive droplet/streak film (`rake: -0.95 rad`, cleared wiper arc, zero fuzzy bokeh blobs) strictly on `EGO_LAYER` (never rendered by `AICamera` or mirrors).
+- **Procedural Real-World Audio (`web/src/three/audio.ts`):**
+  - Pure Web Audio API `SimAudio` (`KeyM` mute): RPM-synced engine w/ virtual 6-speed gearbox, tyre/road friction + wet hiss + corner/brake squeal, wind noise (~v²), city ambience + nearest-NPC pass-by swell, indicator tick-tock, and suspension thuds.
+- **Cinematic Camera & Pedestrians (`web/src/three/cameraControllers.ts`, `web/src/three/peds.ts`, `web/src/three/main.ts`):**
+  - Adjustable FOV (`window.__avsim.setFov`), damped longitudinal chase inertia from `ego.acc`, cinematic mode (`KeyU`) cleanly hiding `#leftcol`, `#rightcol`, `#hud`, `#overlay`, camera pill, and `.tod` time-of-day widget.
+  - Pedestrian clothing tint variation cached across 6 shared material variants (`matCache`) plus zebra traffic checks (`< 16 m` ego distance pauses stepping off kerb).
+- **Autopilot / Physics Integrity (`web/src/three/dynamics.ts`, `avsim/control/decision.py`):**
+  - `guardKerb()` tests steering recovery toward `0` when `|v| > 4.0 && |steer| < 0.25` to prevent false kerb slams on slight straight-road nudges.
+  - Tightened predictive left-turn speed reduction (`preview >= 28.0 m`, `1.8 m/s²` comfort decel, `10 m` entry buffer).
+- **Performance Optimization (`web/src/three/atmosphere.ts`, `web/src/three/main.ts`, `web/src/three/cockpit.ts`, `web/src/three/sensors.ts`):**
+  - Set `high` preset to true `1080p` (`pr: 1.0`), 2-cascade `CSM` (`1024²`, `maxFar: 105`), smart shadow-map invalidation (re-render on ego move `> 0.35 m`, heading `> 0.025 rad`, sun move, or every 2–3 frames), zero-MSAA alternating mirrors (`samples: 0`, `far: 140`).
+  - Precomputed bounding-sphere broadphase in `Lidar.scan()` (bit-exact ray hits, ~10× faster than per-ray trig).
+  - Throttled offline `aiTick` preview to `2 Hz` when `link === null` (`?ai=0`) while preserving full `20 Hz` when connected to the AI backend.
+  - Ablation proved `UnrealBloomPass` + `SMAAPass` consumed ~23+ FPS on `high`. Switched `low`/`med` to direct hardware-AA rendering, `high` to **`4×` hardware MSAA HalfFloat RT + half-res bloom + `OutputPass`** (crisper thin wires and >2× FPS), keeping `GTAO` (`0.4×`) + `SMAA` on `ultra`.
+
+### Verification & RTX 5050 Benchmarks (`1920x1080`, Edge D3D11)
+- **WebGL renderer:** `ANGLE (NVIDIA, NVIDIA GeForce RTX 5050 Laptop GPU (0x00002DD8) Direct3D11 vs_5_0 ps_5_0, D3D11)`.
+- **Build:** `npm --prefix web run build` (`tsc -b && vite build`) passed cleanly (`4.10s`, 0 errors).
+- **Tests:** `pytest tests/test_no_ground_truth_leak.py tests/test_safety_gate.py tests/test_aeb_fixes.py tests/test_braking.py tests/test_left_turn_clearance.py tests/test_signal_reliability.py -k "not exhaustive" -q` → **`65 passed`** (`79.90s`). `tests/three_braking.ts` (via esbuild + Node) passed across `-10..50 km/h` and full acceleration (`0.38–0.59 m` clearances).
+- **Visual captures:** Inspected `reports/visual/aaa_v3/` (`day_chase_cinematic.png`, `rain_chase_cinematic.png`, `rain_driver.png`, `night_chase.png`) and `aaa_v2/` (`day_facade.png`, `night_street_detail.png`, `day_ai.jpg`, `rain_ai.jpg`, `night_ai.jpg`) — `0` JS errors, `ai_errs: {}`.
+- **VRAM (`aaa_v3` `high`):** **`3,090 / 8,151 MiB`** (well under 6 GB).
+- **FPS comparison (`1920x1080`, `profile_presets.py` & `hero_shots.py`):**
+  - `low`: `37.4–42.3` → **`56.1–57.1 FPS`** (ext) / `45.0–56.1` (int), `609–667` main draw calls.
+  - `med`: `27.5–30.5` → **`39.3–40.3 FPS`** (int) / `32.5–39.3` (ext), `671` main draw calls.
+  - `high`: `14.8–18.7` (`aaa_v1`) → **`36.4–39.0 FPS`** (`profile_presets.py`) / **`33.9–38.1 FPS`** (`hero_shots.py`, `> 2×` faster!), `756` main / `1,471–1,664` shadow-frame calls, `1.19M` main / `2.75M` shadow-frame tris.
+  - `ultra`: `16.7–19.0` → **`20.3–23.2 FPS`**, `763–786` main draw calls.
+
+### Remaining Limitations & Unverified Items
+- **`60 FPS` target on `high` @ 1080p is NOT yet met** (`33.9–39.0 FPS` achieved; `low` reaches `56.1–57.1 FPS`). Further CPU draw-call reduction (legacy `world` city batching, `heroStreet` shop-signboard atlas, lower-poly distant `cabin` LOD) is needed to lock `high` at 60 FPS.
+- **No external staged assets present:** `web/public/assets/staging/` is empty and `reference/` photos do not exist on disk — high-poly replacement GLBs for traffic vehicles, auto-rickshaws, riders, bicycles, cows/dogs, pedestrians, and scanned trees were not installed.
+- **Driver cabin displays appear dark in standalone preview** because face lock keeps `Ignition OFF` until authenticated (matching `hero_round0`).
+- **`torch 2.7.1+cu118`** remains installed in `.venv` (upgrading to `cu128` for native RTX 5050 `sm_120` CUDA and guarding `start_simulator.bat` line 24 are still pending).
+- **Live backend + YOLO perception latency & recall** were not re-measured in standalone `?ai=0` screenshot mode.

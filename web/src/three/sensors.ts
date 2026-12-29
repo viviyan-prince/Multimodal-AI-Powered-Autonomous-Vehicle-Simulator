@@ -87,34 +87,65 @@ export class Lidar {
     const fx = Math.cos(heading), fz = -Math.sin(heading), lx = fz, lz = -fx;
     // candidate obstacles within range (cheap broad phase)
     const R = this.range + 15;
-    const boxes: Box2[] = vehicles.filter((b) => Math.abs(b.x - ox) < R && Math.abs(b.z - oz) < R);
-    for (const c of colliders) if (Math.abs(c.cx - ox) < R + c.hx && Math.abs(c.cz - oz) < R + c.hz) boxes.push({ x: c.cx, z: c.cz, h: 0, hl: c.hx, hw: c.hz });
+    // Precompute local-frame constants once per scan (bit-exact identical hits, ~10x faster than trig per ray!)
+    interface PrepBox { px: number; pz: number; c: number; s: number; hl: number; hw: number; rad: number; rx: number; rz: number; maxD2: number }
+    const boxes: PrepBox[] = [];
+    const pushBox = (b: Box2) => {
+      if (Math.abs(b.x - ox) >= R + b.hl || Math.abs(b.z - oz) >= R + b.hw) return;
+      const c = Math.cos(b.h), s = Math.sin(b.h);
+      const rx = ox - b.x, rz = oz - b.z;
+      const rad = Math.hypot(b.hl, b.hw);
+      const d2 = rx * rx + rz * rz;
+      const maxD = this.range + rad;
+      if (d2 > maxD * maxD) return;
+      boxes.push({ px: rx * c - rz * s, pz: rx * s + rz * c, c, s, hl: b.hl, hw: b.hw, rad, rx: -rx, rz: -rz, maxD2: d2 });
+    };
+    for (const b of vehicles) pushBox(b);
+    for (const col of colliders) {
+      if (Math.abs(col.cx - ox) >= R + col.hx || Math.abs(col.cz - oz) >= R + col.hz) continue;
+      const rx = ox - col.cx, rz = oz - col.cz;
+      const rad = Math.hypot(col.hx, col.hz);
+      const maxD = this.range + rad;
+      const d2 = rx * rx + rz * rz;
+      if (d2 > maxD * maxD) continue;
+      boxes.push({ px: rx, pz: rz, c: 1, s: 0, hl: col.hx, hw: col.hz, rad, rx: -rx, rz: -rz, maxD2: d2 });
+    }
+    const nb = boxes.length;
     for (let i = 0; i < this.n; i++) {
       const a = (i * 2 * Math.PI) / this.n, ca = Math.cos(a), sa = Math.sin(a);
       const dx = ca * fx + sa * lx, dz = ca * fz + sa * lz;
       let best = this.range;
-      for (const b of boxes) { const t = rayBox(ox, oz, dx, dz, b); if (t > 0 && t < best) best = t; }
+      for (let j = 0; j < nb; j++) {
+        const b = boxes[j];
+        // Fast bounding-sphere projection reject (never skips a real intersection)
+        const proj = b.rx * dx + b.rz * dz;
+        if (proj < -b.rad || proj - b.rad >= best) continue;
+        const perp2 = b.maxD2 - proj * proj;
+        if (perp2 > b.rad * b.rad) continue;
+        const ux = dx * b.c - dz * b.s, uz = dx * b.s + dz * b.c;
+        let tmin = -Infinity, tmax = Infinity;
+        if (Math.abs(ux) < 1e-9) { if (Math.abs(b.px) > b.hl) continue; }
+        else {
+          let t1 = (-b.hl - b.px) / ux, t2 = (b.hl - b.px) / ux;
+          if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+          if (t1 > tmin) tmin = t1; if (t2 < tmax) tmax = t2;
+          if (tmin > tmax) continue;
+        }
+        if (Math.abs(uz) < 1e-9) { if (Math.abs(b.pz) > b.hw) continue; }
+        else {
+          let t1 = (-b.hw - b.pz) / uz, t2 = (b.hw - b.pz) / uz;
+          if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+          if (t1 > tmin) tmin = t1; if (t2 < tmax) tmax = t2;
+          if (tmin > tmax) continue;
+        }
+        if (tmin > 0 && tmin < best) best = tmin;
+      }
       this.cloud[i] = best / this.range;
     }
     this.lastMs = performance.now() - t0;
     return this.cloud;
   }
 }
-function rayBox(ox: number, oz: number, dx: number, dz: number, b: Box2): number {
-  // transform into the box frame (box local x along its heading)
-  const c = Math.cos(b.h), s = Math.sin(b.h);
-  const rx = ox - b.x, rz = oz - b.z;
-  const px = rx * c - rz * s, pz = rx * s + rz * c;          // local coordinates
-  const ux = dx * c - dz * s, uz = dx * s + dz * c;
-  let tmin = -Infinity, tmax = Infinity;
-  for (const [p, u, h] of [[px, ux, b.hl], [pz, uz, b.hw]]) {
-    if (Math.abs(u) < 1e-9) { if (Math.abs(p) > h) return -1; continue; }
-    let t1 = (-h - p) / u, t2 = (h - p) / u; if (t1 > t2) [t1, t2] = [t2, t1];
-    tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2); if (tmin > tmax) return -1;
-  }
-  return tmin > 0 ? tmin : -1;
-}
-
 // ---------------- ground-truth ID pass (evaluation only) ----------------
 export function idColor(id: number) { return new THREE.Color().setRGB(((id + 1) & 255) / 255, (((id + 1) >> 8) & 255) / 255, 0.5, THREE.LinearSRGBColorSpace); }
 export function decodeId(r: number, g: number, b: number) { return b > 100 && b < 155 ? r + (g << 8) - 1 : -1; }

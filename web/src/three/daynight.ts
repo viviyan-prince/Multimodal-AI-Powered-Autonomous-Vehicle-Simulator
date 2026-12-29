@@ -75,7 +75,7 @@ export class DayNight {
       const near = on ? this.d.lamps.map((l) => [Math.hypot(l.hx - egoX, l.hz - egoZ), l] as const).filter(([dd]) => dd < 90).sort((a, b) => a[0] - b[0]).slice(0, this.points.length) : [];
       this.points.forEach((p, i) => {
         const l = near[i]?.[1];
-        p.intensity = l ? 38 * this.night : 0; p.visible = !!l;
+        p.intensity = l ? 26 * this.night : 0; p.visible = !!l;
         if (l) p.position.set(l.hx, 7.4, l.hz);
       });
     }
@@ -114,9 +114,9 @@ export class DayNight {
     // street lights, windows, shop signs (controlled intensity so bloom never blows out)
     const n = this.night;
     d.lampMat.color.setRGB(0.54 + n * 1.9, 0.54 + n * 1.55, 0.5 + n * 1.1);
-    d.poolMat.opacity = 0.28 * smooth(0.15, 0.85, n);
-    for (const m of d.windowMats) m.emissiveIntensity = 0.72 * smooth(0.1, 0.8, n);
-    for (const m of d.signMats) m.emissiveIntensity = 0.42 * smooth(0.2, 0.9, n);
+    d.poolMat.opacity = 0.22 * smooth(0.15, 0.85, n);
+    for (const m of d.windowMats) m.emissiveIntensity = 0.46 * smooth(0.1, 0.8, n);
+    for (const m of d.signMats) m.emissiveIntensity = 0.36 * smooth(0.2, 0.9, n);
     this.onChange?.(this.hour, this.mode);
   }
 }

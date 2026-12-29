@@ -133,9 +133,40 @@ def capture(out: Path, quality: str = "high", port: int = 5182):
                 except Exception as exc:
                     res[f"ai_err_{label}"] = str(exc)
 
-            # Reset to clean day exterior & driver views for unpaused steady FPS probe (3 samples each)
+            # Dynamic rain + wet puddle reflections + windshield wipers + cinematic mode shots
+            pg.evaluate("window.__avsim.time(17.4)")
+            pg.evaluate("window.__avsim.weather('rain', true)")
+            pg.evaluate("window.__avsim.teleport('EW0+1', 42)")
+            pg.evaluate("window.__avsim.command('headlights', { on: true })")
+            pg.evaluate("window.__avsim.setView('interior')")
+            pg.evaluate("window.__avsim.freeView(null)")
+            wait_settled(pg, 2.0)
+            pg.screenshot(path=str(out / "rain_driver.png"))
+
+            pg.evaluate("window.__avsim.setView('exterior')")
+            pg.evaluate("window.__avsim.cinematic(true)")
+            wait_settled(pg, 1.5)
+            pg.screenshot(path=str(out / "rain_chase_cinematic.png"))
+            pg.evaluate("window.__avsim.cinematic(false)")
+            try:
+                ai_rain = pg.evaluate("window.__avsim.captureFrame(7)")
+                (out / "rain_ai.jpg").write_bytes(base64.b64decode(ai_rain["jpeg"]))
+            except Exception as exc:
+                res["ai_err_rain"] = str(exc)
+
+            pg.evaluate("window.__avsim.weather('clear', true)")
+            pg.evaluate("window.__avsim.time(10.5)")
+            pg.evaluate("window.__avsim.teleport('EW0+1', 42)")
+            pg.evaluate("window.__avsim.setView('exterior')")
+            pg.evaluate("window.__avsim.cinematic(true)")
+            wait_settled(pg, 1.4)
+            pg.screenshot(path=str(out / "day_chase_cinematic.png"))
+            pg.evaluate("window.__avsim.cinematic(false)")
+
+            # Reset to clean day driver view for unpaused steady FPS probe (3 samples)
             pg.evaluate("window.__avsim.resetTraffic()")
             pg.evaluate("window.__avsim.time(10.5)")
+            pg.evaluate("window.__avsim.weather('clear', true)")
             pg.evaluate("window.__avsim.teleport('EW0+1', 42)")
             pg.evaluate("window.__avsim.setView('interior')")
             pg.evaluate("window.__avsim.freeView(null)")

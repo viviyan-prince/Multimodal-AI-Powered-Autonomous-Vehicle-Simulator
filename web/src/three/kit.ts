@@ -1,6 +1,7 @@
 // Shared helpers and materials. Batching, canvas textures and the facade/asphalt/paving
 // materials are ported from the PetalBot reference (city.js) and adapted to three r187.
 import * as THREE from "three";
+import { WEATHER_TIME, WEATHER_WETNESS } from "./weather";
 
 let seed = 7;
 export function setSeed(s: number) { seed = s; }
@@ -287,7 +288,20 @@ export function makeMaterials() {
     }
     for (let i = 0; i < 3; i++) { x.fillStyle = "rgba(30,30,33,.35)"; x.fillRect(rnd() * w, rnd() * h, 60 + rnd() * 120, 40 + rnd() * 80); } // patch repairs
   });
-  M.asphalt = new THREE.MeshStandardMaterial({ map: asp, vertexColors: true, roughness: 0.88 }); antiTile(M.asphalt as THREE.MeshStandardMaterial, 0.071, 0.07);
+  M.asphalt = new THREE.MeshStandardMaterial({ map: asp, vertexColors: true, roughness: 0.88 });
+  // City-wide anti-tiling + dynamic wet asphalt puddle reflections
+  M.asphalt.onBeforeCompile = (s) => {
+    s.uniforms.uWetness = WEATHER_WETNESS;
+    s.fragmentShader = s.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float uWetness;\nfloat ch2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\nfloat cvn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(ch2(i), ch2(i + vec2(1.0, 0.0)), f.x), mix(ch2(i + vec2(0.0, 1.0)), ch2(i + vec2(1.0, 1.0)), f.x), f.y); }")
+      .replace("#include <map_fragment>", `#include <map_fragment>
+        { float m1 = texture2D(map, vMapUv * 0.0710).r; float m2 = texture2D(map, vMapUv * 0.0263 + 0.31).g;
+          diffuseColor.rgb *= (1.0 + 0.070 * ((m1 + m2) * 3.2 - 1.6)) * mix(1.0, 0.50, uWetness); }`)
+      .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>
+        { float p1 = cvn(vMapUv * 0.9) * 0.65 + cvn(vMapUv * 2.4 + 3.1) * 0.35;
+          roughnessFactor = mix(roughnessFactor, mix(0.28, 0.07, smoothstep(0.48, 0.72, p1)), uWetness); }`);
+  };
+  (M.asphalt as THREE.MeshStandardMaterial).customProgramCacheKey = () => "city_asphalt_wet_v2";
   const gr = canvasTex(512, 512, (x, w, h) => {
     x.fillStyle = "#5a6b3a"; x.fillRect(0, 0, w, h);
     for (let i = 0; i < 20000; i++) { const g = (70 + rnd() * 75) | 0; x.strokeStyle = `rgba(${(g * 0.72) | 0},${g},${(g * 0.4) | 0},.55)`; const a = rnd() * w, b = rnd() * h; x.beginPath(); x.moveTo(a, b); x.lineTo(a + rnd() * 4 - 2, b - 3 - rnd() * 6); x.stroke(); }
@@ -332,6 +346,14 @@ export function makeMaterials() {
     }
   }, true, false);
   M.leaf = new THREE.MeshStandardMaterial({ map: leaf, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.85, vertexColors: true });
+  // Wind-driven sway across all city trees
+  (M.leaf as THREE.MeshStandardMaterial).onBeforeCompile = (s) => {
+    s.uniforms.uTime = WEATHER_TIME;
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform float uTime;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\n{ vec4 wp = modelMatrix * vec4(transformed, 1.0); float sw = sin(uTime * 1.35 + wp.x * 0.25 + wp.z * 0.22) * 0.075; transformed.x += sw * (0.35 + 0.65 * uv.y); transformed.z += sw * 0.4; }");
+  };
+  (M.leaf as THREE.MeshStandardMaterial).customProgramCacheKey = () => "city_leaf_wind_v1";
   const bark = canvasTex(128, 256, (x, w, h) => { x.fillStyle = "#5a4836"; x.fillRect(0, 0, w, h); for (let i = 0; i < 400; i++) { x.fillStyle = `rgba(${rnd() < 0.5 ? "30,24,18" : "140,124,104"},.35)`; x.fillRect(rnd() * w, rnd() * h, 1 + rnd() * 2, 6 + rnd() * 20); } });
   M.bark = new THREE.MeshStandardMaterial({ map: bark, vertexColors: true, roughness: 0.95 });
 }

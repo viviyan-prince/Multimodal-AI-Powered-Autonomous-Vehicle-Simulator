@@ -177,10 +177,12 @@ export class ExteriorOrbitController {
   yaw = DEFAULT_EXTERIOR_YAW;
   pitch = DEFAULT_EXTERIOR_PITCH;
   dist = DEFAULT_EXTERIOR_DIST;
+  fov = DEFAULT_EXTERIOR_FOV;
 
   private targetYaw = DEFAULT_EXTERIOR_YAW;
   private targetPitch = DEFAULT_EXTERIOR_PITCH;
   private targetDist = DEFAULT_EXTERIOR_DIST;
+  private inertiaDist = 0;
   private readonly _pos = new THREE.Vector3();
   private readonly _pivot = new THREE.Vector3();
   private readonly _want = new THREE.Vector3();
@@ -220,12 +222,16 @@ export class ExteriorOrbitController {
     this._pivot.set(pose.x, pose.heave + EXTERIOR_PIVOT_Y, pose.z);
 
     // yaw = 0 places the camera directly behind the vehicle heading h
+    // Subtle natural acceleration/braking chase inertia (pulls back slightly on acceleration, closes in on braking)
+    const targetInertia = Math.max(-0.42, Math.min(0.65, pose.acc * 0.085));
+    this.inertiaDist += (targetInertia - this.inertiaDist) * (1 - Math.exp(-5.5 * dt));
+    const effDist = Math.max(EXTERIOR_MIN_DIST, Math.min(EXTERIOR_MAX_DIST, this.dist + this.inertiaDist));
     const a = pose.h + this.yaw;
     const ce = Math.cos(this.pitch);
     const se = Math.sin(this.pitch);
-    let dx = -Math.cos(a) * this.dist * ce;
-    let dy = se * this.dist;
-    let dz = Math.sin(a) * this.dist * ce;
+    let dx = -Math.cos(a) * effDist * ce;
+    let dy = se * effDist;
+    let dz = Math.sin(a) * effDist * ce;
 
     // Prevent dipping below road plane
     if (this._pivot.y + dy < EXTERIOR_MIN_Y) {
@@ -276,7 +282,7 @@ export class ExteriorOrbitController {
     out.position.copy(this._pos);
     this._lookMat.lookAt(this._pos, this._pivot, this._up);
     out.quaternion.setFromRotationMatrix(this._lookMat);
-    out.fov = DEFAULT_EXTERIOR_FOV;
+    out.fov = this.fov;
     out.near = 0.2;
   }
 }

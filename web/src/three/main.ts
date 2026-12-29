@@ -8,6 +8,8 @@ import { makeMaterials, setSeed, rnd, M, NIGHT_MATS } from "./kit";
 import { OutdoorAtmosphere, createCsm, setupCsmMaterial, createPostFx } from "./atmosphere";
 import { buildHeroStreet } from "./heroStreet";
 import { loadCarConcept } from "./carConcept";
+import { WeatherSystem, type WeatherMode } from "./weather";
+import { SimAudio } from "./audio";
 import { DayNight, VehicleGlow } from "./daynight";
 import { buildCar } from "./petalCar";
 import { buildWorld, lanes, allLanes, laneAt, lanePoint, laneLocal, laneHeading, signals, signalState, stopLines, mapJson, ROADS, onRoad, inIntersection, colliders, type Lane } from "./street";
@@ -28,11 +30,16 @@ import { nav, useNav } from "./nav/nav";
 import { mountNav, mountTime } from "./nav/NavUI";
 import { PLACES } from "./city/layout";
 
-// ---------------- quality presets ----------------
+// ---------------- quality presets (Low | Medium | High | Ultra) ----------------
 const Q = new URLSearchParams(location.search);
-const QUALITY = (Q.get("q") || "med") as "low" | "med" | "high";
-const PRESET = { low: { pr: 0.75, shadow: 0, aa: false, traffic: 70, peds: 24 }, med: { pr: 1, shadow: 2048, aa: true, traffic: 110, peds: 48 },
-  high: { pr: Math.min(devicePixelRatio, 1.5), shadow: 4096, aa: true, traffic: 150, peds: 64 } }[QUALITY];
+const rawQ = Q.get("q") || "med";
+const QUALITY = (["low", "med", "high", "ultra"].includes(rawQ) ? rawQ : "med") as "low" | "med" | "high" | "ultra";
+const PRESET = {
+  low: { pr: 0.75, shadow: 0, aa: false, traffic: 70, peds: 24 },
+  med: { pr: 1, shadow: 2048, aa: true, traffic: 110, peds: 48 },
+  high: { pr: 1, shadow: 2048, aa: true, traffic: 140, peds: 56 },
+  ultra: { pr: Math.min(devicePixelRatio, 1.5), shadow: 4096, aa: true, traffic: 180, peds: 80 },
+}[QUALITY];
 
 export const renderer = new THREE.WebGLRenderer({ antialias: PRESET.aa, powerPreference: "high-performance" });
 renderer.setPixelRatio(PRESET.pr);
@@ -63,7 +70,7 @@ scene.add(sunLight); scene.add(sunLight.target);
 
 setSeed(7); makeMaterials();
 const world = buildWorld(scene);
-const heroStreet = buildHeroStreet(renderer, scene);
+const heroStreet = buildHeroStreet(renderer, scene, colliders);
 for (let i = 0; i < world.signalHeads.count; i++) world.signalHeads.setColorAt(i, new THREE.Color(1, 1, 1));
 // day / night from the local clock (?time=21.5 or the time control for a fixed hour)
 export const dayNight = new DayNight({ scene, renderer, sky, sunLight, hemi, fog, lampMat: M.lamp as THREE.MeshBasicMaterial, poolMat: M.pool as THREE.MeshBasicMaterial,
@@ -90,6 +97,8 @@ export const car = buildCar(0x9e1b1b);
 car.g.traverse((o) => o.layers.set(EGO_LAYER));
 scene.add(car.g);
 const carConcept = await loadCarConcept(car.tilt, car.g, 4.24);
+const weather = new WeatherSystem(scene, car.tilt, QUALITY);
+const simAudio = new SimAudio();
 const mirrors = new Mirrors(car);
 const beams = [-0.6, 0.6].map((zz) => {
   const l = new THREE.SpotLight(0xfff1d6, 0, 70, 0.42, 0.55, 1.2); l.position.set(1.95, 0.66, zz);
@@ -136,7 +145,44 @@ const cameraRig = new DualCameraRig();
 const camLabel = (m: CameraMode) => (m === "interior" ? "INTERIOR 360°" : "EXTERIOR 360°");
 let paused = false;
 let camDrag = false, camLastX = 0, camLastY = 0;
+let cinematic = Q.get("cinematic") === "1";
+let prevHeaveAudio = 0;
+const applyCinematic = (on: boolean) => {
+  cinematic = on;
+  for (const id of ["leftcol", "rightcol", "hud", "overlay"]) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = on ? "none" : "";
+  }
+  document.querySelectorAll(".hud-cam-pill, button[aria-label^='Camera mode:'], .nav-time, .tod, [data-time-ui]").forEach((el) => {
+    (el as HTMLElement).style.display = on ? "none" : "";
+  });
+};
+if (cinematic) setTimeout(() => applyCinematic(true), 200);
+// Compact top-centre realism control strip (strictly separate from the locked top-left vehicle panel)
+const ctrlStrip = document.createElement("div");
+ctrlStrip.style.cssText = "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:13;display:flex;gap:6px;pointer-events:auto;font:600 10.5px/1 Inter,system-ui,sans-serif;";
+const mkChip = (txt: string, title: string, onClick: (btn: HTMLButtonElement) => void) => {
+  const b = document.createElement("button");
+  b.type = "button"; b.textContent = txt; b.title = title;
+  b.style.cssText = "background:rgba(10,12,15,.72);color:#e8ecf1;border:1px solid rgba(255,255,255,.18);border-radius:999px;padding:6px 11px;cursor:pointer;backdrop-filter:blur(6px);letter-spacing:.04em;";
+  b.onclick = () => { b.blur(); simAudio.unlock(); onClick(b); };
+  ctrlStrip.appendChild(b); return b;
+};
+const weatherChip = mkChip(`Weather: ${weather.mode.toUpperCase()}`, "Y: cycle Clear / Cloudy / Rain", (b) => {
+  b.textContent = `Weather: ${weather.cycle().toUpperCase()}`;
+});
+const audioChip = mkChip("Audio: ON", "M: mute / unmute procedural vehicle audio", (b) => {
+  const m = simAudio.toggleMute();
+  b.textContent = `Audio: ${m ? "MUTED" : "ON"}`;
+});
+const cineChip = mkChip(cinematic ? "Cinematic: ON" : "Cinematic", "U: hide/show HUD & debug overlays", (b) => {
+  applyCinematic(!cinematic);
+  b.textContent = cinematic ? "Cinematic: ON" : "Cinematic";
+  ctrlStrip.style.opacity = cinematic ? "0.28" : "1";
+});
+document.body.appendChild(ctrlStrip);
 renderer.domElement.addEventListener("pointerdown", (e) => {
+  simAudio.unlock();
   if (e.target !== renderer.domElement || e.button !== 0) return;
   camDrag = true; camLastX = e.clientX; camLastY = e.clientY;
   renderer.domElement.setPointerCapture(e.pointerId);
@@ -179,6 +225,10 @@ addEventListener("keydown", (e) => {
   if (e.code === "KeyE" && !e.repeat) command(veh.indicator === "right" ? "cancel_turn" : "turn_right", {}, "keyboard");
   if (e.code === "KeyX" && !e.repeat) command(veh.stopReq ? "resume" : "stop", {}, "keyboard");
   if (e.code === "KeyR" && !e.repeat) command("record", {}, "keyboard");
+  if (e.code === "KeyY" && !e.repeat) { weatherChip.textContent = `Weather: ${weather.cycle().toUpperCase()}`; }
+  if (e.code === "KeyM" && !e.repeat) { simAudio.unlock(); audioChip.textContent = `Audio: ${simAudio.toggleMute() ? "MUTED" : "ON"}`; }
+  if (e.code === "KeyU" && !e.repeat) { applyCinematic(!cinematic); cineChip.textContent = cinematic ? "Cinematic: ON" : "Cinematic"; ctrlStrip.style.opacity = cinematic ? "0.28" : "1"; }
+  simAudio.unlock();
   const gearKey: Record<string, Gear> = { KeyF: "D", KeyV: "R", KeyN: "N", KeyB: "P" };
   if (gearKey[e.code] && !e.repeat) command("gear", { position: gearKey[e.code] }, "keyboard");
   if (e.code === "F2") { e.preventDefault(); debugHud = !debugHud; hud.style.display = debugHud ? "block" : "none"; }
@@ -268,7 +318,9 @@ function scanLidar() {
 }
 
 async function aiTick(now: number) {
-  if (aiBusy || now - lastAi < 50) return;
+  // When no AI backend is connected (?ai=0), refresh the corner preview at 2 Hz instead of running 20 Hz GPU readbacks!
+  const minInterval = link?.ready && !aiPaused ? 50 : cinematic ? 1e9 : 500;
+  if (aiBusy || now - lastAi < minInterval) return;
   lastAi = now; aiBusy = true;
   const generation = link?.generation, capturedWall = performance.now(), gear = ego.gear;
   // Keep AI camera strictly aligned with physics pose (unaffected by display interpolation / driver head motion)
@@ -590,12 +642,14 @@ function manualWithAssist(dt: number, a = manualAction(dt)): Action {
 // ---------------- main loop ----------------
 export let simT = 0;
 let ovDirty = true;
-let last = performance.now(), lastDash = 0, crashed = false, odo = 0, doorPos = 0;
+let last = performance.now(), lastDash = -999, crashed = false, odo = 0, doorPos = 0;
 let struckBy = new Set<number>();
 export const control: { source: (dt: number) => Action; mode: () => "MANUAL" | "AUTOPILOT"; accSetKmh: number | null;
   alert: string | null; alertLevel: 0 | 1 | 2; aiStatus: string } =
   { source: (dt) => (apEngaged ? autoAction(dt) : manualWithAssist(dt)), mode: () => (apEngaged ? "AUTOPILOT" : "MANUAL"), accSetKmh: null, alert: null, alertLevel: 0, aiStatus: "AI camera 20 Hz · LiDAR 720 rays" };
 let lastAction: Action = { steer: 0, throttleBrake: 0 };
+let renderFrameIdx = 0, lastShadowX = -1e9, lastShadowZ = -1e9, lastShadowH = -1e9, forceShadow = true;
+const lastShadowSun = new THREE.Vector3(0, 1, 0);
 const FIXED_DT = 1 / 60;
 let simAcc = 0;
 function stepSimulation(stepDt: number) {
@@ -624,12 +678,12 @@ function stepSimulation(stepDt: number) {
     if (simT - scanTime >= .05 - 1e-8 || scanGear !== ego.gear) scanLidar();
     lastAction = control.source(stepDt);
     // Manual mode also needs the physical stopping envelope at an island or
-    // pavement. It never steers the car automatically at standstill.
+    // pavement. Keep the driver's requested steering while limiting the pedal.
     const beforeKerb = manualKerbBrake;
     manualKerbBrake = false;
     if (!apEngaged && (Math.abs(ego.v) > .05 || lastAction.throttleBrake > 0)) {
       const requested = lastAction;
-      lastAction = ego.guardKerb(stepDt, requested);
+      lastAction = ego.guardKerb(stepDt, requested, false);
       manualKerbBrake = lastAction !== requested;
       if (manualKerbBrake && !beforeKerb) logEvent("warning", "KERB_BRAKE", "Kerb protection: steer away or select reverse when stopped");
     }
@@ -742,16 +796,46 @@ function frame(now: number) {
   if (csm && Math.abs(cam.fov - lastCsmFov) > 0.5) { lastCsmFov = cam.fov; csm.updateFrustums(); }
   peds.render(freeCam ? freeCam.t : cam.position, alpha, paused || capturing ? 0 : dt);
   traffic.sync(freeCam ? freeCam.t : cam.position, 260, alpha);
+  weather.update(paused || capturing ? 0 : dt, simT, cam.position, { x: ip.x, z: ip.z, h: ip.h, v: ego.v }, dayNight.night, cameraRig.mode === "interior" && !freeCam);
+  let nearDist = 999, nearSpd = 0;
+  for (const tc of traffic.cars) {
+    if (!tc.visible) continue;
+    const d = Math.hypot(tc.x - ip.x, tc.z - ip.z);
+    if (d < nearDist) { nearDist = d; nearSpd = tc.v; }
+  }
+  simAudio.update({
+    speedMps: ego.v,
+    throttle: Math.max(0, lastAction.throttleBrake),
+    brake: Math.max(0, -lastAction.throttleBrake),
+    latAcc: ego.latAcc,
+    heaveDelta: ip.heave - prevHeaveAudio,
+    indicatorOn: indOut.leftOn || indOut.rightOn,
+    wetness: weather.wetness,
+    nearestTrafficDist: nearDist,
+    nearestTrafficSpeed: nearSpd,
+    ignition: veh.ignition,
+  });
+  prevHeaveAudio = ip.heave;
   world.update(cam.position.x, cam.position.z);
   if (!capturing) {
-    if (csm) csm.update();
-    renderer.shadowMap.needsUpdate = true;
-    postFx.composer.render();
-    perf.calls = renderer.info.render.calls; perf.tris = renderer.info.render.triangles;
+    renderFrameIdx++;
+    const egoMoved = Math.hypot(ip.x - lastShadowX, ip.z - lastShadowZ) > 0.35 || Math.abs(ip.h - lastShadowH) > 0.025;
+    const sunMoved = lastShadowSun.distanceToSquared(sun) > 1e-5;
+    const shadowInterval = QUALITY === "ultra" ? 2 : 3;
+    const needShadow = forceShadow || egoMoved || sunMoved || renderFrameIdx % shadowInterval === 0;
+    if (needShadow) {
+      if (csm) csm.update();
+      renderer.shadowMap.needsUpdate = true;
+      lastShadowX = ip.x; lastShadowZ = ip.z; lastShadowH = ip.h;
+      lastShadowSun.copy(sun);
+      forceShadow = false;
+    }
+    postFx.render();
+    perf.calls = postFx.lastCalls; perf.tris = postFx.lastTris;
     if (cameraRig.mode === "interior" && !freeCam) { mirrors.update(renderer, scene); perf.mirror.push(mirrors.lastMs); if (perf.mirror.length > 200) perf.mirror.splice(0, 100); }
     void aiTick(now);
     const r = link?.latest ?? null;
-    if (!freeCam && MAIN_VIEW_OVERLAY) drawOverlay(ovCtx, cam, r, link?.rec(r?.det_seq), simT, { autopilot: apEngaged, stale: !!link && link.age() > 300 });
+    if (!freeCam && MAIN_VIEW_OVERLAY && !cinematic) drawOverlay(ovCtx, cam, r, link?.rec(r?.det_seq), simT, { autopilot: apEngaged, stale: !!link && link.age() > 300 });
     else if (ovDirty) { ovCtx.clearRect(0, 0, overlay.width, overlay.height); ovDirty = false; }
   }
   if (toastEl.style.display === "block" && now - toastT > 2200) toastEl.style.display = "none";
@@ -1183,10 +1267,27 @@ window.__avsim = { captureFrame, stats, resetTraffic, keys, showroom, modelCount
   ai: () => ({ state: link?.state ?? "off", info: link?.info ?? {}, error: link?.error ?? "", latest: link?.latest ?? null, autopilot: apEngaged, setKmh, sent: link?.sent ?? 0, recv: link?.recv ?? 0, dropped: link?.dropped ?? 0, rtt: med(link?.rtt ?? []) }),
   engage, disengage: () => disengage("driver"), setSpeed: (k: number) => { setKmh = k; }, aiPause: (on: boolean) => { aiPaused = on; },
   freeView: (p: number[] | null, tg?: number[]) => { freeCam = p ? { p: new THREE.Vector3(p[0], p[1], p[2]), t: new THREE.Vector3(tg![0], tg![1], tg![2]) } : null; },
-  setView: (v: ViewMode) => { cameraRig.setMode(v === "fpv" || v === "interior" ? "interior" : "exterior", true); },
+  setView: (v: ViewMode) => { cameraRig.setMode(v === "fpv" || v === "interior" ? "interior" : "exterior", true); forceShadow = true; },
+  togglePass: (name: string, on: boolean) => {
+    if (name === "gtao" && postFx.gtao) postFx.gtao.enabled = on;
+    if (name === "bloom" && postFx.bloom) postFx.bloom.enabled = on;
+    if (name === "smaa" && postFx.smaa) postFx.smaa.enabled = on;
+  },
+  toggleGroup: (name: string, on: boolean) => {
+    if (name === "hero") heroStreet.group.visible = on;
+    if (name === "world") world.group.visible = on;
+    if (name === "traffic") fleet.meshes.forEach((m) => { m.visible = on; });
+    if (name === "peds") peds.peds.forEach((p) => { if (p.obj) p.obj.visible = on; });
+    if (name === "carConcept") carConcept?.setExteriorVisible(on);
+  },
+  shadowEveryFrame: (on: boolean) => { forceShadow = on; },
   cameraState: () => ({ mode: cameraRig.mode, interior: { yaw: cameraRig.interior.yaw, pitch: cameraRig.interior.pitch, fov: cameraRig.interior.fov },
     exterior: { yaw: cameraRig.exterior.yaw, pitch: cameraRig.exterior.pitch, dist: cameraRig.exterior.dist },
     pos: cam.position.toArray().map((n) => Math.round(n * 1000) / 1000), fov: Math.round(cam.fov * 10) / 10 }),
   time: (h?: number | null) => { if (h == null) dayNight.setAuto(); else dayNight.setManual(h, true); return { hour: dayNight.hour, mode: dayNight.mode }; },
+  weather: (m?: WeatherMode, instant = true) => { if (m) { weather.setMode(m, instant); weatherChip.textContent = `Weather: ${weather.mode.toUpperCase()}`; } return { mode: weather.mode, wetness: weather.wetness }; },
+  cinematic: (on: boolean) => { applyCinematic(on); cineChip.textContent = cinematic ? "Cinematic: ON" : "Cinematic"; ctrlStrip.style.display = on ? "none" : "flex"; },
+  setFov: (deg: number) => { cameraRig.exterior.fov = Math.max(35, Math.min(90, deg)); cameraRig.interior.fov = Math.max(38, Math.min(85, deg)); },
+  audioMute: (m?: boolean) => { if (m !== undefined && m !== simAudio.muted) simAudio.toggleMute(); return simAudio.muted; },
   aerial: (on: boolean) => { world.setFar(on ? 1e5 : 470); scene.fog = on ? null : fog; },
   teleport: (laneId: string, s: number) => { const l = lanes.find((x) => x.id === laneId); if (l) { spawn(l, s); resetDrivingSensors(); link?.reset(); } }, lanes: () => lanes.map((l) => l.id) };

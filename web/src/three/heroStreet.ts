@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { canvasTex, rnd, setSeed } from "./kit";
+import { WEATHER_TIME, WEATHER_WETNESS } from "./weather";
 
 export const HERO_X0 = -205;
 export const HERO_X1 = -55;
@@ -65,11 +66,12 @@ function makeHeroAsphaltMat(tl: THREE.TextureLoader, maxAniso: number): THREE.Me
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uMap2 = { value: a2.map };
     shader.uniforms.uRough2 = { value: a2.roughnessMap };
+    shader.uniforms.uWetness = WEATHER_WETNESS;
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vWorldPos;")
       .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;");
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform sampler2D uMap2;\nuniform sampler2D uRough2;\nvarying vec3 vWorldPos;\nfloat h21(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }\nfloat vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }")
+      .replace("#include <common>", "#include <common>\nuniform sampler2D uMap2;\nuniform sampler2D uRough2;\nuniform float uWetness;\nvarying vec3 vWorldPos;\nfloat h21(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }\nfloat vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }")
       .replace(
         "#include <map_fragment>",
         `#include <map_fragment>
@@ -80,16 +82,16 @@ function makeHeroAsphaltMat(tl: THREE.TextureLoader, maxAniso: number): THREE.Me
           vec3 c2 = texture2D(uMap2, wp * 0.17).rgb * vec3(0.42, 0.41, 0.39);
           vec3 base = mix(diffuseColor.rgb, c2, smoothstep(0.28, 0.72, nMacro));
           base *= 0.84 + 0.28 * nMid;
-          // Distinct worn tyre-track channels in all 4 lanes
           float az = abs(wp.y);
           float track = max(
             exp(-pow((abs(az - 1.75) - 0.78) / 0.36, 2.0)),
             exp(-pow((abs(az - 5.25) - 0.78) / 0.36, 2.0))
           );
           base *= (1.0 - 0.28 * track);
-          // Dusty ochre sand drifting from kerbs onto outer 1.5 m
           float edgeDust = smoothstep(5.6, 7.46, az) * (0.45 + 0.55 * vnoise(wp * 0.52 + 9.2));
           base = mix(base, vec3(0.38, 0.33, 0.24), edgeDust * 0.78);
+          // Dynamic wet asphalt darkening during rain
+          base *= mix(1.0, 0.48, uWetness);
           diffuseColor.rgb = base;
         }`,
       )
@@ -110,10 +112,13 @@ function makeHeroAsphaltMat(tl: THREE.TextureLoader, maxAniso: number): THREE.Me
           roughnessFactor = mix(roughnessFactor, 0.98, edgeDust * 0.88);
           float damp = vnoise(wp * 0.25 + 12.1) * vnoise(wp * 0.73 + 3.4);
           roughnessFactor = mix(roughnessFactor, 0.52, smoothstep(0.47, 0.59, damp) * 0.30);
+          // Glossy puddles reflecting sky, signs & lamps during rain
+          float puddle = smoothstep(0.46, 0.68, vnoise(wp * 0.16 + 2.3) * 0.65 + vnoise(wp * 0.51 + 7.1) * 0.35);
+          roughnessFactor = mix(roughnessFactor, mix(0.24, 0.06, puddle), uWetness);
         }`,
       );
   };
-  mat.customProgramCacheKey = () => "hero_asphalt_blend_v2";
+  mat.customProgramCacheKey = () => "hero_asphalt_blend_v3";
   return mat;
 }
 
@@ -254,11 +259,30 @@ function makeRoadDecalMat(kind: "pothole" | "oil" | "crack" | "patch"): THREE.Me
       branch(24 + rnd() * 32, 90 + rnd() * 76, (rnd() - 0.5) * 0.5, 22, 2.2, 2);
       branch(60 + rnd() * 80, 110 + rnd() * 40, (rnd() - 0.5) * 1.1, 14, 1.5, 1);
     } else {
-      x.fillStyle = "rgba(26,27,30,0.88)"; x.fillRect(14, 24, w - 28, h - 48);
-      for (let i = 0; i < 650; i++) {
-        x.fillStyle = rnd() < 0.5 ? "rgba(16,16,18,0.42)" : "rgba(78,78,82,0.28)";
-        x.fillRect(14 + rnd() * (w - 28), 24 + rnd() * (h - 48), 3, 3);
+      // Feathered irregular bitumen repair patch (no sharp rectangular edge!)
+      const px = w * 0.5, py = h * 0.5;
+      const g = x.createRadialGradient(px, py, Math.min(w, h) * 0.14, px, py, Math.min(w, h) * 0.48);
+      g.addColorStop(0, "rgba(32,33,36,0.72)");
+      g.addColorStop(0.68, "rgba(36,37,40,0.48)");
+      g.addColorStop(1, "rgba(36,37,40,0)");
+      x.save(); x.beginPath();
+      for (let i = 0; i < 20; i++) {
+        const a = (i / 20) * Math.PI * 2;
+        const rx = w * (0.34 + rnd() * 0.12), ry = h * (0.28 + rnd() * 0.14);
+        const vx = px + Math.cos(a) * rx, vy = py + Math.sin(a) * ry;
+        if (i === 0) x.moveTo(vx, vy); else x.lineTo(vx, vy);
       }
+      x.closePath(); x.clip();
+      x.fillStyle = g; x.fillRect(0, 0, w, h);
+      for (let i = 0; i < 900; i++) {
+        const sx = 18 + rnd() * (w - 36), sy = 18 + rnd() * (h - 36);
+        const d = Math.hypot((sx - px) / (w * 0.45), (sy - py) / (h * 0.42));
+        if (d > 1) continue;
+        const a = (1 - d) * 0.28;
+        x.fillStyle = rnd() < 0.5 ? `rgba(18,18,20,${a.toFixed(2)})` : `rgba(88,88,92,${(a * 0.7).toFixed(2)})`;
+        x.fillRect(sx, sy, 2 + rnd() * 2, 2 + rnd() * 2);
+      }
+      x.restore();
     }
   }, true, false);
   return new THREE.MeshStandardMaterial({
@@ -447,65 +471,75 @@ function mergeStaticByMaterial(root: THREE.Group) {
   root.add(merged);
 }
 
-/** Sculpted commuter scooter (lathed/rounded cowling, curved apron, forks, mudguard, alloy hubs, exhaust, mirrors, seat). */
-function buildSculptedScooter(parent: THREE.Group, x: number, z: number, ry: number, bodyHex: number, unitBox: THREE.BufferGeometry, unitCyl: THREE.BufferGeometry) {
+interface ScooterMats {
+  paints: Map<number, THREE.MeshPhysicalMaterial>;
+  tire: THREE.MeshStandardMaterial; rim: THREE.MeshStandardMaterial; seat: THREE.MeshStandardMaterial;
+  chrome: THREE.MeshStandardMaterial; plastic: THREE.MeshStandardMaterial; tailM: THREE.MeshStandardMaterial;
+  lampM: THREE.MeshStandardMaterial; torusTire: THREE.TorusGeometry;
+  fg: THREE.CylinderGeometry; bodyGeo: THREE.CapsuleGeometry; apronGeo: THREE.CylinderGeometry;
+  headGeo: THREE.SphereGeometry; lampGeo: THREE.SphereGeometry; seatGeo: THREE.CapsuleGeometry;
+}
+function makeScooterMats(): ScooterMats {
+  const fg = new THREE.CylinderGeometry(0.255, 0.255, 0.14, 12, 1, true, -Math.PI * 0.42, Math.PI * 0.84);
+  fg.rotateZ(Math.PI / 2); fg.rotateY(Math.PI / 2);
+  const bodyGeo = new THREE.CapsuleGeometry(0.20, 0.56, 6, 10);
+  bodyGeo.rotateZ(Math.PI / 2); bodyGeo.scale(1.0, 0.88, 0.92);
+  const apronGeo = new THREE.CylinderGeometry(0.14, 0.21, 0.72, 10);
+  apronGeo.scale(0.62, 1.0, 1.12);
+  const seatGeo = new THREE.CapsuleGeometry(0.125, 0.48, 5, 8);
+  seatGeo.rotateZ(Math.PI / 2); seatGeo.scale(1.0, 0.45, 1.05);
+  return {
+    paints: new Map(),
+    tire: new THREE.MeshStandardMaterial({ color: 0x191a1c, roughness: 0.92, metalness: 0.0 }),
+    rim: new THREE.MeshStandardMaterial({ color: 0xb5bbc2, roughness: 0.28, metalness: 0.85 }),
+    seat: new THREE.MeshStandardMaterial({ color: 0x22201e, roughness: 0.88 }),
+    chrome: new THREE.MeshStandardMaterial({ color: 0xc9ced4, roughness: 0.2, metalness: 0.92 }),
+    plastic: new THREE.MeshStandardMaterial({ color: 0x202226, roughness: 0.72 }),
+    tailM: new THREE.MeshStandardMaterial({ color: 0x8f1a18, roughness: 0.3 }),
+    lampM: new THREE.MeshStandardMaterial({ color: 0xe6e4da, roughness: 0.2, metalness: 0.2 }),
+    torusTire: new THREE.TorusGeometry(0.185, 0.055, 8, 16),
+    fg, bodyGeo, apronGeo,
+    headGeo: new THREE.SphereGeometry(0.125, 8, 7),
+    lampGeo: new THREE.SphereGeometry(0.068, 7, 6),
+    seatGeo,
+  };
+}
+/** Sculpted commuter scooter sharing materials & geometries so mergeStaticByMaterial batches all scooters together. */
+function buildSculptedScooter(parent: THREE.Group, x: number, z: number, ry: number, bodyHex: number, unitBox: THREE.BufferGeometry, unitCyl: THREE.BufferGeometry, sm: ScooterMats) {
   const g = new THREE.Group();
   g.position.set(x, HERO_KERB_H, z); g.rotation.y = ry;
-  const paint = new THREE.MeshPhysicalMaterial({ color: bodyHex, roughness: 0.30, metalness: 0.45, clearcoat: 0.8 });
-  const tire = new THREE.MeshStandardMaterial({ color: 0x191a1c, roughness: 0.92, metalness: 0.0 });
-  const rim = new THREE.MeshStandardMaterial({ color: 0xb5bbc2, roughness: 0.28, metalness: 0.85 });
-  const seat = new THREE.MeshStandardMaterial({ color: 0x22201e, roughness: 0.88 });
-  const chrome = new THREE.MeshStandardMaterial({ color: 0xc9ced4, roughness: 0.2, metalness: 0.92 });
-  const plastic = new THREE.MeshStandardMaterial({ color: 0x202226, roughness: 0.72 });
-  const tailM = new THREE.MeshStandardMaterial({ color: 0x8f1a18, roughness: 0.3 });
-  const lampM = new THREE.MeshStandardMaterial({ color: 0xe6e4da, roughness: 0.2, metalness: 0.2 });
-
-  const torusTire = new THREE.TorusGeometry(0.185, 0.055, 10, 20);
-  // Front & rear tyres + rims
+  let paint = sm.paints.get(bodyHex);
+  if (!paint) { paint = new THREE.MeshPhysicalMaterial({ color: bodyHex, roughness: 0.30, metalness: 0.45, clearcoat: 0.8 }); sm.paints.set(bodyHex, paint); }
+  const { tire, rim, seat, chrome, plastic, tailM, lampM, torusTire, fg, bodyGeo, apronGeo, headGeo, lampGeo, seatGeo } = sm;
   for (const wx of [-0.62, 0.60]) {
     const t = new THREE.Mesh(torusTire, tire); t.position.set(wx, 0.24, 0); t.castShadow = true; t.userData.staticMerge = true; g.add(t);
     addMesh(g, unitCyl, rim, wx, 0.24, 0, 0.135, 0.045, 0.135, Math.PI / 2);
   }
-  // Curved mudguard over front wheel
-  const fg = new THREE.CylinderGeometry(0.255, 0.255, 0.14, 14, 1, true, -Math.PI * 0.42, Math.PI * 0.84);
-  fg.rotateZ(Math.PI / 2); fg.rotateY(Math.PI / 2);
   const fmg = new THREE.Mesh(fg, paint); fmg.position.set(0.60, 0.24, 0); fmg.userData.staticMerge = true; fmg.castShadow = true; g.add(fmg);
-
-  // Rear body fairing (capsule-like rounded cowling) + rear grab rail + taillight
-  const bodyGeo = new THREE.CapsuleGeometry(0.20, 0.56, 8, 12);
-  bodyGeo.rotateZ(Math.PI / 2);
-  bodyGeo.scale(1.0, 0.88, 0.92);
   addMesh(g, bodyGeo, paint, -0.34, 0.56, 0, 1, 1, 1, 0, 0, -0.08);
-  // Footboard step-through floor
   addMesh(g, unitBox, plastic, 0.16, 0.30, 0, 0.46, 0.07, 0.34);
-  // Sculpted tapered front apron shield
-  const apronGeo = new THREE.CylinderGeometry(0.14, 0.21, 0.72, 10);
-  apronGeo.scale(0.62, 1.0, 1.12);
   addMesh(g, apronGeo, paint, 0.45, 0.65, 0, 1, 1, 1, 0, 0, 0.22);
-  // Front telescopic forks
   for (const fz of [-0.07, 0.07]) addMesh(g, unitCyl, chrome, 0.55, 0.46, fz, 0.018, 0.48, 0.018, 0, 0, 0.24);
-  // Head cowl + headlamp lens + handlebar + grips + mirrors
-  addMesh(g, new THREE.SphereGeometry(0.125, 10, 8), paint, 0.38, 1.03, 0, 0.85, 0.85, 1.25);
-  addMesh(g, new THREE.SphereGeometry(0.068, 8, 6), lampM, 0.47, 1.02, 0, 0.45, 0.85, 1.1, 0, 0, 0, false);
+  addMesh(g, headGeo, paint, 0.38, 1.03, 0, 0.85, 0.85, 1.25);
+  addMesh(g, lampGeo, lampM, 0.47, 1.02, 0, 0.45, 0.85, 1.1, 0, 0, 0, false);
   addMesh(g, unitCyl, plastic, 0.36, 1.04, 0, 0.02, 0.68, 0.02, Math.PI / 2);
   for (const mz of [-0.30, 0.30]) {
     addMesh(g, unitCyl, chrome, 0.37, 1.13, mz * 0.85, 0.008, 0.18, 0.008, mz < 0 ? -0.25 : 0.25, 0, 0, false);
     addMesh(g, unitBox, plastic, 0.37, 1.22, mz, 0.025, 0.065, 0.095, 0, 0.18 * Math.sign(mz), 0, false);
   }
-  // Contoured seat
-  const seatGeo = new THREE.CapsuleGeometry(0.125, 0.48, 6, 10);
-  seatGeo.rotateZ(Math.PI / 2); seatGeo.scale(1.0, 0.45, 1.05);
   addMesh(g, seatGeo, seat, -0.24, 0.77, 0);
-  // Exhaust muffler + rear plate + taillight
   addMesh(g, unitCyl, chrome, -0.45, 0.30, 0.16, 0.045, 0.56, 0.045, 0, 0, Math.PI / 2 + 0.16);
   addMesh(g, unitBox, tailM, -0.78, 0.60, 0, 0.05, 0.08, 0.16, 0, 0, 0, false);
   addMesh(g, unitBox, lampM, -0.78, 0.44, 0, 0.02, 0.09, 0.16, 0, 0, 0, false);
-  // Leaning slightly on side stand
   g.rotation.x = 0.08;
   parent.add(g);
 }
 
-export function buildHeroStreet(renderer: THREE.WebGLRenderer, scene: THREE.Scene): HeroStreetHandle {
+export function buildHeroStreet(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  worldColliders: { cx: number; cz: number; hx: number; hz: number; h: number }[] = [],
+): HeroStreetHandle {
   setSeed(2026);
   const group = new THREE.Group();
   group.name = "HeroStreet150m";
@@ -515,6 +549,7 @@ export function buildHeroStreet(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   const windowEmissiveMats: THREE.MeshStandardMaterial[] = [];
   const signEmissiveMats: THREE.MeshStandardMaterial[] = [];
   const shopEmissiveMats: THREE.MeshStandardMaterial[] = [];
+  const bladeMatCache = new Map<string, THREE.MeshStandardMaterial>();
 
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
   const unitCyl = new THREE.CylinderGeometry(1, 1, 1, 12);
@@ -601,7 +636,8 @@ export function buildHeroStreet(renderer: THREE.WebGLRenderer, scene: THREE.Scen
         const chipped = rnd() < 0.18;
         const km = chipped ? kerbBare : (idx % 2 === 0 ? kerbBlack : kerbYellow);
         const kh = HERO_KERB_H + (chipped ? -0.025 : 0.018);
-        addMesh(group, unitBox, km, kx + kw * 0.5, kh * 0.5, sgn * (HERO_HALF_ROAD + 0.11), kw - 0.02, kh, 0.23, 0, (rnd() - 0.5) * 0.02, chipped ? (rnd() - 0.5) * 0.04 : 0);
+        // Inner face strictly flush at |z| = 7.50 m (matches city/network.ts HALF collision edge!)
+        addMesh(group, unitBox, km, kx + kw * 0.5, kh * 0.5, sgn * (HERO_HALF_ROAD + 0.115), kw - 0.02, kh, 0.22, 0, 0, chipped ? (rnd() - 0.5) * 0.03 : 0);
         kx += kw; idx++;
       }
 
@@ -704,10 +740,14 @@ export function buildHeroStreet(renderer: THREE.WebGLRenderer, scene: THREE.Scen
         }
       }
 
-      // Blade sign tucked cleanly at the edge so it never overlaps adjacent text
+      // Blade sign tucked cleanly at the edge (material cached by colour for draw-call batching)
       if (rnd() < 0.24) {
-        const bMat = new THREE.MeshStandardMaterial({ color: bgCol, emissive: bgCol, emissiveIntensity: 0, roughness: 0.62 });
-        signEmissiveMats.push(bMat);
+        let bMat = bladeMatCache.get(bgCol);
+        if (!bMat) {
+          bMat = new THREE.MeshStandardMaterial({ color: bgCol, emissive: bgCol, emissiveIntensity: 0, roughness: 0.62 });
+          bladeMatCache.set(bgCol, bMat);
+          signEmissiveMats.push(bMat);
+        }
         addMesh(bg, unitBox, bMat, sx + sw * 0.49, 3.45, frontZ + facing * 0.48, 0.07, 0.66, 0.48);
       }
 
@@ -865,6 +905,32 @@ export function buildHeroStreet(renderer: THREE.WebGLRenderer, scene: THREE.Scen
     }
   }, true, false);
   const heroLeafMat = new THREE.MeshStandardMaterial({ map: leafTex, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.88 });
+  // Gentle breeze sway animated by WEATHER_TIME
+  heroLeafMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = WEATHER_TIME;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform float uTime;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\n{ vec4 wp = modelMatrix * vec4(transformed, 1.0); float sway = sin(uTime * 1.45 + wp.x * 0.35 + wp.z * 0.28) * 0.085; transformed.x += sway * (0.4 + 0.6 * uv.y); transformed.z += sway * 0.45; }");
+  };
+  heroLeafMat.customProgramCacheKey = () => "hero_leaf_wind_v1";
+  // Bus-stop route map / civic ad board panel on the north footpath (blends shelter glass visually, zero collider)
+  const stopTex = canvasTex(512, 224, (x, w, h) => {
+    x.fillStyle = "#e6e2d8"; x.fillRect(0, 0, w, h);
+    x.fillStyle = "#1d436f"; x.fillRect(0, 0, w, 46);
+    x.fillStyle = "#f4f2ec"; x.font = "bold 24px Arial"; x.fillText("MARINA AVE · BUS STOP 14", 18, 31);
+    x.fillStyle = "#3a454f"; x.fillRect(18, 66, 210, 134);
+    x.strokeStyle = "#e0b52a"; x.lineWidth = 4; x.beginPath(); x.moveTo(30, 135); x.lineTo(215, 135); x.stroke();
+    x.fillStyle = "#222426"; x.font = "bold 18px Arial"; x.fillText("ROUTES: 21G · 5C · 12B", 246, 94);
+    x.fillStyle = "#565a5e"; x.font = "15px Arial"; x.fillText("Central Station · 12 min", 246, 126); x.fillText("Banyan Circle · 8 min", 246, 152); x.fillText("IT Corridor · 22 min", 246, 178);
+  }, true, false);
+  const stopBoardMat = new THREE.MeshStandardMaterial({ map: stopTex, roughness: 0.72 });
+  // Snap board flush inside the actual procedural bus shelter back glass (avoiding blue sign pole overlap!)
+  const heroShelter = worldColliders.find((c) => c.cx > HERO_X0 && c.cx < HERO_X1 && Math.abs(c.cz + 10.05) < 1.2 && Math.abs(c.hx - 2.1) < 0.08 && Math.abs(c.h - 2.6) < 0.1);
+  if (heroShelter) {
+    addMesh(group, unitBox, stopBoardMat, heroShelter.cx + 0.05, HERO_KERB_H + 1.38, heroShelter.cz - 0.80, 3.6, 1.48, 0.05, 0, 0, 0, false);
+  } else {
+    addMesh(group, unitBox, stopBoardMat, -168.0, HERO_KERB_H + 1.38, -10.82, 3.6, 1.48, 0.05, 0, 0, 0, false);
+  }
   const addHeroTree = (tx: number, sgn: 1 | -1, sc: number) => {
     const tz = sgn * 9.85;
     addMesh(group, unitCyl8, heroBarkMat, tx, HERO_KERB_H + 2.3 * sc, tz, 0.22 * sc, 4.6 * sc, 0.22 * sc, (rnd() - 0.5) * 0.08, 0, (rnd() - 0.5) * 0.08);
@@ -916,7 +982,8 @@ export function buildHeroStreet(renderer: THREE.WebGLRenderer, scene: THREE.Scen
   addCart(-148, -1);
   addCart(-72, -1);
 
-  // Sculpted parked scooters (avoiding busShelter around x=-168!)
+  // Sculpted parked scooters (shared materials & geometries, avoiding busShelter around x=-168!)
+  const scooterMats = makeScooterMats();
   const bikeColors = [0x2a2d32, 0x802a24, 0xd2d0c8, 0x28476e, 0x5d6268];
   for (const [bx, bz, ry] of [
     [-193, -8.85, 0.45], [-191.2, -8.85, 0.42], [-189.4, -8.8, 0.38],
@@ -924,7 +991,7 @@ export function buildHeroStreet(renderer: THREE.WebGLRenderer, scene: THREE.Scen
     [-82, 8.85, -2.7], [-80.1, 8.85, -2.65],
     [-156, 8.85, 2.75], [-154.2, 8.85, 2.72],
   ] as [number, number, number][]) {
-    buildSculptedScooter(group, bx, bz, ry, bikeColors[Math.floor(rnd() * bikeColors.length)], unitBox, unitCyl);
+    buildSculptedScooter(group, bx, bz, ry, bikeColors[Math.floor(rnd() * bikeColors.length)], unitBox, unitCyl, scooterMats);
     addShadowDecal(bx, bz, 1.85, 0.9);
   }
 

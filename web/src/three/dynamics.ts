@@ -111,26 +111,31 @@ export class EgoDynamics {
 
   /** Check that a full stop still fits on the mapped road after the next command.
    * No traffic information enters this check. Only the ego state and static kerbs are used. */
-  guardKerb(dt: number, a: Action): Action {
+  guardKerb(dt: number, a: Action, allowSteeringOverride = true): Action {
     const probe = new EgoDynamics();
-    const canStop = (first: Action) => {
+    const canStop = (first: Action, straighten = false) => {
       probe.x = this.x; probe.z = this.z; probe.h = this.h;
       probe.v = this.v; probe.acc = this.acc; probe.steer = this.steer; probe.gear = this.gear;
       const brake = { steer: first.steer, throttleBrake: -1 };
       const steps = Math.ceil((Math.abs(this.v) / 9 + 1) / dt);
       for (let i = 0; i < steps; i++) {
-        const { nx, nz, nh } = probe.integrate(dt, i === 0 ? first : brake, 1);
-        if (!probe.fitsRoad(nx, nz, nh, true)) return false;
+        // When evaluating if a straight-road high-speed nudge truly threatens the kerb,
+        // allow normal steering recovery toward 0 instead of assuming a locked circular arc to rest.
+        const stepSteer = straighten && i > 0 ? first.steer * Math.max(0, 1 - i * dt * 2.4) : first.steer;
+        const { nx, nz, nh } = probe.integrate(dt, i === 0 ? first : { ...brake, steer: stepSteer }, 1);
+        if (!probe.fitsRoad(nx, nz, nh)) return false;
         // Near standstill the actuator filter decays asymptotically.
         if (Math.abs(probe.v) < 1e-6 && probe.acc * (probe.gear === "R" ? -1 : 1) < 1e-4) return true;
         probe.x = nx; probe.z = nz; probe.h = nh;
       }
       return false;
     };
-    if (canStop(a)) {
+    const canStraighten = allowSteeringOverride && Math.abs(this.v) > 4.0 && Math.abs(a.steer) < 0.25;
+    if (canStop(a) || (canStraighten && canStop(a, true))) {
       this.lastBrakeSteer = a.steer;
       return a;
     }
+    if (!allowSteeringOverride) return { ...a, throttleBrake: -1 };
     // Keep following the requested trajectory at a lower acceleration when
     // possible. Full braking is the last resort, not the first response.
     for (const cap of [.15, 0, -.25, -.5]) {
@@ -154,9 +159,9 @@ export class EgoDynamics {
     return { ...a, throttleBrake: -1 };
   }
 
-  private fitsRoad(x: number, z: number, h: number, checkSides = false) {
+  private fitsRoad(x: number, z: number, h: number) {
     const co = Math.cos(h), si = Math.sin(h);
-    for (let i = -1; i <= 1; i += checkSides ? 1 : 2) {
+    for (let i = -1; i <= 1; i++) {
       const cx = x + co * i * this.L / 2, cz = z - si * i * this.L / 2;
       const dx = si * this.W / 2, dz = co * this.W / 2;
       if (!onRoad(cx - dx, cz - dz) || !onRoad(cx + dx, cz + dz)) return false;
