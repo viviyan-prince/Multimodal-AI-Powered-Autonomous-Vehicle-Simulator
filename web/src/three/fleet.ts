@@ -18,6 +18,9 @@ export class GlbFleet {
   models: FleetModel[] = [];
   byType: Record<string, FleetModel[]> = {};
   meshes: THREE.InstancedMesh[] = [];
+  private shadowMesh: THREE.InstancedMesh | null = null;
+  private shadowUsed = 0;
+  private sm = new THREE.Matrix4(); private sq = new THREE.Quaternion(); private sp = new THREE.Vector3(); private ss = new THREE.Vector3();
   private white = new THREE.Color(1, 1, 1);
   private wq = new THREE.Quaternion();
   private ws = new THREE.Quaternion();
@@ -33,6 +36,17 @@ export class GlbFleet {
     }));
     for (const { m, v } of baked) f.add(parent, m.id, m.type, v, m.tint, capacity);
     f.add(parent, "auto_rickshaw_proc", "auto_rickshaw", autoRickshaw(), true, capacity);
+    // Soft ground contact shadows under every active vehicle so tyres sit firmly on the asphalt
+    const cv = document.createElement("canvas"); cv.width = 128; cv.height = 64;
+    const cx = cv.getContext("2d")!;
+    cx.filter = "blur(6px)"; cx.fillStyle = "rgba(8,8,10,0.82)"; cx.fillRect(14, 12, 100, 40);
+    const st = new THREE.CanvasTexture(cv); st.colorSpace = THREE.NoColorSpace;
+    const sGeo = new THREE.PlaneGeometry(1, 1); sGeo.rotateX(-Math.PI / 2);
+    const sMat = new THREE.MeshBasicMaterial({ map: st, transparent: true, depthWrite: false, opacity: 0.62, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    const sMax = capacity * (f.models.length + 2);
+    f.shadowMesh = new THREE.InstancedMesh(sGeo, sMat, sMax);
+    f.shadowMesh.frustumCulled = false; f.shadowMesh.count = 0; f.shadowMesh.renderOrder = 1;
+    parent.add(f.shadowMesh);
     return f;
   }
 
@@ -41,7 +55,24 @@ export class GlbFleet {
     v.parts.forEach((p, i) => {
       const mat = p.material.clone();
       const isBody = tint && i === v.bodyIndex;
-      if (isBody) mat.color.set(0xffffff);            // instance colour becomes the paint
+      if (isBody) {
+        mat.color.set(0xffffff);            // instance colour becomes the paint
+        mat.roughness = Math.min(mat.roughness, 0.34);
+        mat.metalness = Math.max(mat.metalness, 0.38);
+        mat.envMapIntensity = 1.1;
+      } else if (!mat.transparent) {
+        mat.envMapIntensity = 0.9;
+      }
+      // Subtle lower-body road dust/grime so vehicles feel driven on Indian streets
+      mat.onBeforeCompile = (shader) => {
+        shader.vertexShader = shader.vertexShader
+          .replace("#include <common>", "#include <common>\nvarying float vVehY;")
+          .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvVehY = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).y;");
+        shader.fragmentShader = shader.fragmentShader
+          .replace("#include <common>", "#include <common>\nvarying float vVehY;")
+          .replace("#include <color_fragment>", "#include <color_fragment>\n{ float d = smoothstep(0.62, 0.08, vVehY) * 0.22; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.45, 0.39, 0.30), d); }");
+      };
+      mat.customProgramCacheKey = () => `fleet_dust_${isBody ? "b" : "p"}`;
       const im = new THREE.InstancedMesh(p.geometry, mat, capacity);
       im.name = `${key}:${i}`; im.userData = { key, type, body: isBody };
       im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false; im.count = 0;
@@ -53,6 +84,7 @@ export class GlbFleet {
         const im = new THREE.InstancedMesh(p.geometry, p.material, capacity);
         im.name = `${key}:w:${w.name}:${i}`; im.userData = { key, type, wheel: w.name, steerable: w.steerable };
         im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false; im.count = 0;
+        for (let k = 0; k < capacity; k++) im.setColorAt(k, this.white);
         parent.add(im); this.meshes.push(im);
         return im;
       });
@@ -62,11 +94,18 @@ export class GlbFleet {
     this.models.push(fm); (this.byType[type] = this.byType[type] || []).push(fm);
   }
 
-  begin() { for (const m of this.models) m.used = 0; }
+  begin() { for (const m of this.models) m.used = 0; this.shadowUsed = 0; }
   push(m: FleetModel, matrix: THREE.Matrix4, paint: THREE.Color | null, odo = 0, steer = 0): number {
     const i = m.used++;
     if (i >= m.meshes[0].instanceMatrix.count) return -1;
     for (const im of m.meshes) { im.setMatrixAt(i, matrix); im.setColorAt(i, im.userData.body && paint ? paint : this.white); }
+    if (this.shadowMesh && this.shadowUsed < this.shadowMesh.instanceMatrix.count) {
+      matrix.decompose(this.sp, this.sq, this.ss);
+      this.sp.y = 0.024;
+      this.ss.set(m.v.L * 1.16, 1, m.v.W * 1.38);
+      this.sm.compose(this.sp, this.sq, this.ss);
+      this.shadowMesh.setMatrixAt(this.shadowUsed++, this.sm);
+    }
     for (const wg of m.wheelMeshes) {
       const w = wg.wheel;
       this.wq.setFromAxisAngle(Y_AXIS, w.steerable ? steer : 0);
@@ -88,6 +127,10 @@ export class GlbFleet {
       for (const wg of m.wheelMeshes) for (const im of wg.meshes) {
         im.count = cnt; im.instanceMatrix.needsUpdate = true;
       }
+    }
+    if (this.shadowMesh) {
+      this.shadowMesh.count = this.shadowUsed;
+      this.shadowMesh.instanceMatrix.needsUpdate = true;
     }
   }
 }

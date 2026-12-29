@@ -17,7 +17,7 @@ export class AICamera {
   cam: THREE.PerspectiveCamera;
   private hdr: THREE.WebGLRenderTarget;
   out: THREE.WebGLRenderTarget;
-  private quad: THREE.Mesh; private qScene = new THREE.Scene(); private qCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private quad: THREE.Mesh; private quadMat: THREE.ShaderMaterial; private qScene = new THREE.Scene(); private qCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private pixels = new Uint8Array(AI_W * AI_H * 4);
   private worker = new Worker(new URL("./jpegworker.ts", import.meta.url), { type: "module" });
   private jobs = new Map<number, (b: Blob) => void>(); private jobId = 0;
@@ -28,7 +28,7 @@ export class AICamera {
     this.cam.layers.set(0);                              // never sees the ego car (layer 1)
     this.hdr = new THREE.WebGLRenderTarget(AI_W, AI_H, { type: THREE.HalfFloatType, samples: 4 });
     this.out = new THREE.WebGLRenderTarget(AI_W, AI_H, { type: THREE.UnsignedByteType });
-    const mat = new THREE.ShaderMaterial({
+    this.quadMat = new THREE.ShaderMaterial({
       uniforms: { tDiffuse: { value: this.hdr.texture }, toneMappingExposure: { value: renderer.toneMappingExposure } },
       vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
       fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
@@ -36,7 +36,7 @@ export class AICamera {
         void main(){ vec4 c = texture2D(tDiffuse, vUv); c.rgb = ACESFilmicToneMapping(c.rgb); gl_FragColor = sRGBTransferOETF(vec4(c.rgb, 1.0)); }`,
       depthTest: false, depthWrite: false,
     });
-    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); this.qScene.add(this.quad);
+    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.quadMat); this.qScene.add(this.quad);
     this.worker.onmessage = (e: MessageEvent<{ id: number; blob: Blob }>) => {
       const cb = this.jobs.get(e.data.id); this.jobs.delete(e.data.id); cb?.(e.data.blob);
     };
@@ -54,6 +54,7 @@ export class AICamera {
 
   render(scene: THREE.Scene) {
     const t0 = performance.now(), r = this.renderer, prev = r.getRenderTarget();
+    this.quadMat.uniforms.toneMappingExposure.value = r.toneMappingExposure;
     r.setRenderTarget(this.hdr); r.render(scene, this.cam);
     r.setRenderTarget(this.out); r.render(this.qScene, this.qCam);
     r.setRenderTarget(prev);

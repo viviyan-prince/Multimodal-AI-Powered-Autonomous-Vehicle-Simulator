@@ -4,8 +4,10 @@
 // (scripts/threejs_*). Keep-left Indian traffic.
 import * as THREE from "three";
 import { Sky } from "three/examples/jsm/objects/Sky.js";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { makeMaterials, setSeed, rnd, M, NIGHT_MATS } from "./kit";
+import { OutdoorAtmosphere, createCsm, setupCsmMaterial, createPostFx } from "./atmosphere";
+import { buildHeroStreet } from "./heroStreet";
+import { loadCarConcept } from "./carConcept";
 import { DayNight, VehicleGlow } from "./daynight";
 import { buildCar } from "./petalCar";
 import { buildWorld, lanes, allLanes, laneAt, lanePoint, laneLocal, laneHeading, signals, signalState, stopLines, mapJson, ROADS, onRoad, inIntersection, colliders, type Lane } from "./street";
@@ -35,21 +37,21 @@ const PRESET = { low: { pr: 0.75, shadow: 0, aa: false, traffic: 70, peds: 24 },
 export const renderer = new THREE.WebGLRenderer({ antialias: PRESET.aa, powerPreference: "high-performance" });
 renderer.setPixelRatio(PRESET.pr);
 renderer.setSize(innerWidth, innerHeight);
-renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.85;
-renderer.shadowMap.enabled = PRESET.shadow > 0; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.96;
+renderer.shadowMap.enabled = PRESET.shadow > 0; renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.shadowMap.autoUpdate = false;   // shadow map rendered once per frame, reused by the AI camera and mirrors
 document.body.prepend(renderer.domElement);
 
 export const scene = new THREE.Scene();
-const fog = new THREE.Fog(0xcfd9e2, 140, 430); scene.fog = fog;
+const fog = new THREE.FogExp2(0xd9d5c8, 0.0028); scene.fog = fog;
 const sky = new Sky(); sky.scale.setScalar(4000); scene.add(sky);
 const sun = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 38), THREE.MathUtils.degToRad(140));
 Object.assign(sky.material.uniforms.sunPosition.value, sun);
-sky.material.uniforms.turbidity.value = 4; sky.material.uniforms.rayleigh.value = 1.1;
-scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.55;
-const hemi = new THREE.HemisphereLight(0xdfe9f5, 0x5d5a52, 0.9); scene.add(hemi);
-const sunLight = new THREE.DirectionalLight(0xfff2df, 2.6);
+sky.material.uniforms.turbidity.value = 5.2; sky.material.uniforms.rayleigh.value = 1.2;
+const atmosphere = new OutdoorAtmosphere(renderer, scene);
+await atmosphere.load();
+const hemi = new THREE.HemisphereLight(0xe4ecf5, 0x6e6456, 1.05); scene.add(hemi);
+const sunLight = new THREE.DirectionalLight(0xfff0d4, 2.85);
 sunLight.position.copy(sun).multiplyScalar(120); sunLight.castShadow = PRESET.shadow > 0;
 if (PRESET.shadow) {
   sunLight.shadow.mapSize.set(PRESET.shadow, PRESET.shadow);
@@ -61,10 +63,15 @@ scene.add(sunLight); scene.add(sunLight.target);
 
 setSeed(7); makeMaterials();
 const world = buildWorld(scene);
+const heroStreet = buildHeroStreet(renderer, scene);
 for (let i = 0; i < world.signalHeads.count; i++) world.signalHeads.setColorAt(i, new THREE.Color(1, 1, 1));
 // day / night from the local clock (?time=21.5 or the time control for a fixed hour)
 export const dayNight = new DayNight({ scene, renderer, sky, sunLight, hemi, fog, lampMat: M.lamp as THREE.MeshBasicMaterial, poolMat: M.pool as THREE.MeshBasicMaterial,
-  windowMats: NIGHT_MATS.windows, signMats: NIGHT_MATS.signs, lamps: world.lamps }, QUALITY === "low" ? 2 : 4);
+  windowMats: NIGHT_MATS.windows, signMats: NIGHT_MATS.signs, lamps: world.lamps,
+  onEnvUpdate: (elev, az, night, golden) => {
+    atmosphere.apply(elev, az, night, golden);
+    heroStreet.updateNight(night);
+  } }, QUALITY === "low" ? 2 : 4);
 const loading = document.getElementById("msg")!; loading.textContent = "Loading vehicles…"; loading.style.display = "block"; loading.style.color = "#e8ecf1";
 const fleet = await GlbFleet.load(scene, 40);
 loading.style.display = "none"; loading.style.color = "";
@@ -78,10 +85,11 @@ loading.style.display = "none"; loading.style.color = "";
 /** everything physical the LiDAR / collisions see besides buildings: vehicles + pedestrians */
 const obstacles = () => [...traffic.boxes(), ...peds.boxes()];
 
-// ---------------- player car (PetalBot design) ----------------
+// ---------------- player car (CarConcept exterior + RHD cabin interior) ----------------
 export const car = buildCar(0x9e1b1b);
 car.g.traverse((o) => o.layers.set(EGO_LAYER));
 scene.add(car.g);
+const carConcept = await loadCarConcept(car.tilt, car.g, 4.24);
 const mirrors = new Mirrors(car);
 const beams = [-0.6, 0.6].map((zz) => {
   const l = new THREE.SpotLight(0xfff1d6, 0, 70, 0.42, 0.55, 1.2); l.position.set(1.95, 0.66, zz);
@@ -97,7 +105,26 @@ spawn(START, 40);
 
 export const cam = new THREE.PerspectiveCamera(66, innerWidth / innerHeight, 0.06, 1200);
 cam.layers.enable(EGO_LAYER);
-addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); });
+const csm = createCsm(scene, cam, QUALITY);
+if (csm) {
+  sunLight.visible = false; // CSM provides directional cascaded sun/moon lighting (no double-light)
+  sunLight.castShadow = false;
+  scene.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const ms = Array.isArray(m.material) ? m.material : [m.material];
+    ms.forEach((mm) => setupCsmMaterial(csm, mm));
+  });
+}
+const postFx = createPostFx(renderer, scene, cam, QUALITY);
+let lastCsmFov = cam.fov;
+addEventListener("resize", () => {
+  renderer.setSize(innerWidth, innerHeight);
+  cam.aspect = innerWidth / innerHeight;
+  cam.updateProjectionMatrix();
+  postFx.setSize(innerWidth, innerHeight, PRESET.pr);
+  csm?.updateFrustums();
+});
 
 export const aiCam = new AICamera(renderer);
 export const lidar = new Lidar();
@@ -669,13 +696,22 @@ function frame(now: number) {
   car.g.position.set(ip.x, ip.heave, ip.z); car.g.rotation.y = ip.h;
   car.tilt.rotation.set(ip.roll, 0, ip.pitch);
   for (const w of car.wheels) { if (w.steer) w.steer.rotation.y = ip.steer; w.spin.rotation.z = -ip.wheelSpin; }
+  if (carConcept) {
+    for (const w of carConcept.wheels) { if (w.steer) w.steer.rotation.y = ip.steer; w.spin.rotation.z = -ip.wheelSpin; }
+  }
   car.wheel.rotation.x = -(ip.steer / ego.maxSteer) * 2.4;
-  car.hands.visible = cameraRig.mode === "interior";
+  const showExt = cameraRig.mode !== "interior" || !!freeCam;
+  car.hands.visible = !showExt;
+  if (carConcept) {
+    carConcept.setExteriorVisible(showExt);
+    for (const obj of car.exteriorOnly) obj.visible = !showExt;
+  }
   const doorTarget = veh.doorOpen ? 1 : 0;
   if (doorPos !== doorTarget) {
     doorPos += (doorTarget - doorPos) * (1 - Math.exp(-6 * dt));
     if (Math.abs(doorTarget - doorPos) < 0.002) doorPos = doorTarget;
     car.setDoor(doorPos);
+    carConcept?.setDoor(doorPos);
   }
   if (now - lastDash > 200) {
     lastDash = now; updateAIState();
@@ -694,15 +730,23 @@ function frame(now: number) {
   car.tail.color.setRGB(tailGlow, egoBraking ? 0.08 : 0.06 + 0.1 * dayNight.night, egoBraking ? 0.06 : 0.06 + 0.08 * dayNight.night);
   if (indOut.leftOn) car.indLeft.color.setRGB(3.2, 1.45, 0.08); else car.indLeft.color.setRGB(0.18, 0.1, 0.02);
   if (indOut.rightOn) car.indRight.color.setRGB(3.2, 1.45, 0.08); else car.indRight.color.setRGB(0.18, 0.1, 0.02);
+  carConcept?.setLights(veh.headlights, egoBraking, indOut.leftOn, indOut.rightOn, dayNight.night);
+  postFx.setNight(dayNight.night);
   sunLight.position.set(ip.x + sun.x * 120, sun.y * 120, ip.z + sun.z * 120); sunLight.target.position.set(ip.x, 0, ip.z);
+  if (csm) {
+    csm.lightDirection.copy(sun).negate();
+    for (const l of csm.lights) { l.color.copy(sunLight.color); l.intensity = sunLight.intensity; }
+  }
   setCam(dt, ip);
   if (freeCam) { cam.position.copy(freeCam.p); cam.lookAt(freeCam.t); if (cam.fov !== 50) { cam.fov = 50; cam.near = 0.2; cam.updateProjectionMatrix(); } }
+  if (csm && Math.abs(cam.fov - lastCsmFov) > 0.5) { lastCsmFov = cam.fov; csm.updateFrustums(); }
   peds.render(freeCam ? freeCam.t : cam.position, alpha, paused || capturing ? 0 : dt);
   traffic.sync(freeCam ? freeCam.t : cam.position, 260, alpha);
   world.update(cam.position.x, cam.position.z);
   if (!capturing) {
+    if (csm) csm.update();
     renderer.shadowMap.needsUpdate = true;
-    renderer.render(scene, cam);
+    postFx.composer.render();
     perf.calls = renderer.info.render.calls; perf.tris = renderer.info.render.triangles;
     if (cameraRig.mode === "interior" && !freeCam) { mirrors.update(renderer, scene); perf.mirror.push(mirrors.lastMs); if (perf.mirror.length > 200) perf.mirror.splice(0, 100); }
     void aiTick(now);
@@ -1027,14 +1071,22 @@ function stage(seed: number) {
 
 function idPass() {
   const savedBg = scene.background, savedFog = scene.fog;
-  world.group.visible = false; sky.visible = false; scene.background = new THREE.Color(0, 0, 0); scene.fog = null;
+  world.group.visible = false; heroStreet.group.visible = false; sky.visible = false; scene.background = new THREE.Color(0, 0, 0); scene.fog = null;
   const restore: (() => void)[] = [];
   for (const im of fleet.meshes) {
     const m0 = im.material; im.material = basicId; restore.push(() => { im.material = m0; });
-    const colors = im.instanceColor!.array.slice(); restore.push(() => { im.instanceColor!.array.set(colors); im.instanceColor!.needsUpdate = true; });
+    if (im.instanceColor) {
+      const colors = im.instanceColor.array.slice();
+      restore.push(() => { im.instanceColor!.array.set(colors); im.instanceColor!.needsUpdate = true; });
+    }
   }
-  for (const c of traffic.cars) { if (c.inst < 0) continue; const col = idColor(c.id); for (const im of c.model.meshes) im.setColorAt(c.inst, col); }
-  for (const im of fleet.meshes) im.instanceColor!.needsUpdate = true;
+  for (const c of traffic.cars) {
+    if (c.inst < 0) continue;
+    const col = idColor(c.id);
+    for (const im of c.model.meshes) im.setColorAt(c.inst, col);
+    for (const wg of c.model.wheelMeshes) for (const im of wg.meshes) im.setColorAt(c.inst, col);
+  }
+  for (const im of fleet.meshes) if (im.instanceColor) im.instanceColor.needsUpdate = true;
   const heads = world.signalHeads, lamps = world.signalLamps, hParent = heads.parent!, hm = heads.material, lm = lamps.material;
   scene.add(heads); scene.add(lamps); heads.material = basicId; lamps.material = basicId;
   const hc = heads.instanceColor!.array.slice(), lc = lamps.instanceColor!.array.slice();
@@ -1045,7 +1097,7 @@ function idPass() {
   restore.forEach((f) => f());
   heads.material = hm; lamps.material = lm; heads.instanceColor!.array.set(hc); lamps.instanceColor!.array.set(lc);
   heads.instanceColor!.needsUpdate = true; lamps.instanceColor!.needsUpdate = true; hParent.add(heads); hParent.add(lamps);
-  world.group.visible = true; sky.visible = true; scene.background = savedBg; scene.fog = savedFog;
+  world.group.visible = true; heroStreet.group.visible = true; sky.visible = true; scene.background = savedBg; scene.fog = savedFog;
   const boxes = new Map<number, number[]>();
   for (let y = 0; y < AI_H; y++) for (let x = 0; x < AI_W; x++) {
     const o = ((AI_H - 1 - y) * AI_W + x) * 4, id = decodeId(idBuf[o], idBuf[o + 1], idBuf[o + 2]);
@@ -1065,28 +1117,33 @@ function fullBox(p: Placed): number[] | null {
 
 async function captureFrame(seed: number) {
   capturing = true;
-  const { placed, signalTime } = stage(seed);
-  car.g.updateMatrixWorld(true); aiCam.mount(car.g);
-  sunLight.position.set(ego.x + sun.x * 120, sun.y * 120, ego.z + sun.z * 120); sunLight.target.position.set(ego.x, 0, ego.z); sunLight.target.updateMatrixWorld();
-  renderer.shadowMap.needsUpdate = true; aiCam.render(scene);
-  const blob = await aiCam.jpeg(await aiCam.read(), 0.92);
-  const jpeg = await new Promise<string>((res) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1]); r.readAsDataURL(blob); });
-  const boxes = idPass();
-  const gt: Record<string, unknown>[] = [];
-  for (const p of placed) {
-    const b = boxes.get(p.id); if (!b) continue;
-    const fb = fullBox(p); let vis = 1;
-    if (fb) { const fa = (fb[2] - fb[0]) * (fb[3] - fb[1]); vis = fa > 0 ? ((b[2] - b[0]) * (b[3] - b[1])) / fa : 1; }
-    gt.push({ id: p.id, kind: "vehicle", type: p.type, box: b.slice(0, 4), pixels: b[4], dist: Math.hypot(p.x - ego.x, p.z - ego.z), visible_ratio: Math.min(1, vis) });
+  try {
+    const { placed, signalTime } = stage(seed);
+    car.g.updateMatrixWorld(true); aiCam.mount(car.g);
+    world.update(ego.x, ego.z);
+    sunLight.position.set(ego.x + sun.x * 120, sun.y * 120, ego.z + sun.z * 120); sunLight.target.position.set(ego.x, 0, ego.z); sunLight.target.updateMatrixWorld();
+    if (csm) csm.update();
+    renderer.shadowMap.needsUpdate = true; aiCam.render(scene);
+    const blob = await aiCam.jpeg(await aiCam.read(), 0.92);
+    const jpeg = await new Promise<string>((res) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1]); r.readAsDataURL(blob); });
+    const boxes = idPass();
+    const gt: Record<string, unknown>[] = [];
+    for (const p of placed) {
+      const b = boxes.get(p.id); if (!b) continue;
+      const fb = fullBox(p); let vis = 1;
+      if (fb) { const fa = (fb[2] - fb[0]) * (fb[3] - fb[1]); vis = fa > 0 ? ((b[2] - b[0]) * (b[3] - b[1])) / fa : 1; }
+      gt.push({ id: p.id, kind: "vehicle", type: p.type, box: b.slice(0, 4), pixels: b[4], dist: Math.hypot(p.x - ego.x, p.z - ego.z), visible_ratio: Math.min(1, vis) });
+    }
+    signals.forEach((s, n) => {
+      const b = boxes.get(20000 + n); if (!b) return;
+      const dd = Math.hypot(ego.x - s.x, ego.z - s.z), facingCos = (Math.sin(s.ry) * (ego.x - s.x) + Math.cos(s.ry) * (ego.z - s.z)) / dd;
+      gt.push({ id: 20000 + n, kind: "signal", type: "traffic_signal", box: b.slice(0, 4), pixels: b[4], dist: dd, facing: facingCos > 0, facing_cos: facingCos,
+        state: ["red", "yellow", "green"][signalState(s.jn, s.axis, signalTime)] });
+    });
+    return { jpeg, gt, meta: { seed, ego: { x: ego.x, z: ego.z, h: ego.h } } };
+  } finally {
+    capturing = false;
   }
-  signals.forEach((s, n) => {
-    const b = boxes.get(20000 + n); if (!b) return;
-    const dd = Math.hypot(ego.x - s.x, ego.z - s.z), facingCos = (Math.sin(s.ry) * (ego.x - s.x) + Math.cos(s.ry) * (ego.z - s.z)) / dd;
-    gt.push({ id: 20000 + n, kind: "signal", type: "traffic_signal", box: b.slice(0, 4), pixels: b[4], dist: dd, facing: facingCos > 0, facing_cos: facingCos,
-      state: ["red", "yellow", "green"][signalState(s.jn, s.axis, signalTime)] });
-  });
-  capturing = false;
-  return { jpeg, gt, meta: { seed, ego: { x: ego.x, z: ego.z, h: ego.h } } };
 }
 
 export function stats() {

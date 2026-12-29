@@ -8,16 +8,18 @@ import type { Sky } from "three/examples/jsm/objects/Sky.js";
 
 export interface DayNightDeps {
   scene: THREE.Scene; renderer: THREE.WebGLRenderer; sky: Sky; sunLight: THREE.DirectionalLight; hemi: THREE.HemisphereLight;
-  fog: THREE.Fog; lampMat: THREE.MeshBasicMaterial; poolMat: THREE.MeshBasicMaterial; windowMats: THREE.MeshStandardMaterial[];
+  fog: THREE.Fog | THREE.FogExp2; lampMat: THREE.MeshBasicMaterial; poolMat: THREE.MeshBasicMaterial; windowMats: THREE.MeshStandardMaterial[];
   signMats: THREE.MeshStandardMaterial[]; lamps: { x: number; z: number; hx: number; hz: number }[];
+  onEnvUpdate?: (elevDeg: number, azRad: number, night: number, golden: number, sunDir: THREE.Vector3) => void;
 }
 const C = (h: number) => new THREE.Color(h);
 const lerpC = (a: THREE.Color, b: THREE.Color, t: number, out = new THREE.Color()) => out.copy(a).lerp(b, THREE.MathUtils.clamp(t, 0, 1));
 const smooth = (a: number, b: number, x: number) => { const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
-const DAY = { fog: C(0xcfd9e2), hemiSky: C(0xdfe9f5), hemiGnd: C(0x5d5a52), sun: C(0xfff2df) };
-const DUSK = { fog: C(0xc9a58a), sun: C(0xffa25a), hemiSky: C(0xc8a8a0) };
-const NIGHT = { fog: C(0x101826), hemiSky: C(0x31415e), hemiGnd: C(0x16161c), moon: C(0x9fb6ff), bg: C(0x0b1220) };
+// Warm slightly hazy Indian urban daylight + realistic moody lamp-lit night (no washed-out fog or flat crushes)
+const DAY = { fog: C(0xd6d1c3), hemiSky: C(0xdbe6f2), hemiGnd: C(0x5c5346), sun: C(0xffedd0) };
+const DUSK = { fog: C(0xc29372), sun: C(0xff9850), hemiSky: C(0xc49f92) };
+const NIGHT = { fog: C(0x0d121d), hemiSky: C(0x283652), hemiGnd: C(0x141216), moon: C(0x88a4de), bg: C(0x080c15) };
 
 /** solar elevation (deg) and azimuth (rad, three.js spherical theta) for a local hour (simple tropical model) */
 export function solar(hour: number): { elev: number; az: number } {
@@ -90,25 +92,31 @@ export class DayNight {
     if (elev > -3) this.sunDir.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - Math.max(elev, 2)), az);
     else this.sunDir.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 35), az + Math.PI);
     Object.assign(d.sky.material.uniforms.sunPosition.value, new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - elev), az));
-    d.sky.material.uniforms.turbidity.value = 4 + golden * 5; d.sky.material.uniforms.rayleigh.value = 1.1 + golden * 1.6;
-    d.sky.visible = elev > -9;
-    this.bgColor.copy(NIGHT.bg); d.scene.background = d.sky.visible ? null : this.bgColor;
-    // lights
+    d.sky.material.uniforms.turbidity.value = 5.2 + golden * 5.0; d.sky.material.uniforms.rayleigh.value = 1.2 + golden * 1.4;
+    if (d.onEnvUpdate) {
+      d.onEnvUpdate(elev, az, this.night, golden, this.sunDir);
+      d.sky.visible = false;
+    } else {
+      d.sky.visible = elev > -9;
+      this.bgColor.copy(NIGHT.bg); d.scene.background = d.sky.visible ? null : this.bgColor;
+    }
+    // lights: crisp sunlit Indian contrast by day, genuinely moody street-lamp pools at night
     const sunCol = lerpC(DAY.sun, DUSK.sun, golden);
-    if (elev > -3) { d.sunLight.color.copy(sunCol); d.sunLight.intensity = 2.6 * smooth(-3, 14, elev); }
-    else { d.sunLight.color.copy(NIGHT.moon); d.sunLight.intensity = 0.55; }
-    d.hemi.intensity = 0.45 + 0.45 * day;                 // night floor keeps the road and vehicles visible to the camera
+    if (elev > -3) { d.sunLight.color.copy(sunCol); d.sunLight.intensity = 3.1 * smooth(-3, 14, elev); }
+    else { d.sunLight.color.copy(NIGHT.moon); d.sunLight.intensity = 0.24; }
+    d.hemi.intensity = 0.24 + 0.50 * day;
     lerpC(NIGHT.hemiSky, lerpC(DAY.hemiSky, DUSK.hemiSky, golden), day, d.hemi.color);
     lerpC(NIGHT.hemiGnd, DAY.hemiGnd, day, d.hemi.groundColor);
-    d.scene.environmentIntensity = 0.2 + 0.35 * day;
+    if (!d.onEnvUpdate) d.scene.environmentIntensity = 0.2 + 0.45 * day;
     lerpC(NIGHT.fog, lerpC(DAY.fog, DUSK.fog, golden), day, d.fog.color);
-    d.renderer.toneMappingExposure = 0.85 + 0.35 * this.night;
-    // street lights, windows, shop signs
+    if ("density" in d.fog) d.fog.density = 0.0026 + 0.0014 * golden + 0.0012 * this.night;
+    d.renderer.toneMappingExposure = 0.84 + 0.22 * this.night;
+    // street lights, windows, shop signs (controlled intensity so bloom never blows out)
     const n = this.night;
-    d.lampMat.color.setRGB(0.54 + n * 2.6, 0.54 + n * 2.3, 0.5 + n * 1.7);
-    d.poolMat.opacity = 0.5 * smooth(0.15, 0.85, n);
-    for (const m of d.windowMats) m.emissiveIntensity = 0.7 * smooth(0.1, 0.8, n);
-    for (const m of d.signMats) m.emissiveIntensity = 0.55 * smooth(0.2, 0.9, n);
+    d.lampMat.color.setRGB(0.54 + n * 1.9, 0.54 + n * 1.55, 0.5 + n * 1.1);
+    d.poolMat.opacity = 0.28 * smooth(0.15, 0.85, n);
+    for (const m of d.windowMats) m.emissiveIntensity = 0.72 * smooth(0.1, 0.8, n);
+    for (const m of d.signMats) m.emissiveIntensity = 0.42 * smooth(0.2, 0.9, n);
     this.onChange?.(this.hour, this.mode);
   }
 }

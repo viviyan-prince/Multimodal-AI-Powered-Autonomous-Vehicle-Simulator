@@ -18,6 +18,7 @@ import {
   SignAtlas, signFace, roadText, stopSign, giveWaySign, roundaboutSign, speedSign, nameBlade, districtBoard, directionBoard, placeBoard,
   stopText, giveWayMark, type DirRow,
 } from "./city/signs";
+import { isHeroFrontage } from "./heroStreet";
 
 export * from "./city/network";
 
@@ -521,7 +522,7 @@ export function buildWorld(scene: THREE.Scene): World {
       if (!grid.free(x0, z0, x1, z1) || districtAt(...P(ax, c, a + w / 2, sgn * (o0 + dd / 2))).style !== st) { a += 4; continue; }
       grid.mark(x0, z0, x1, z1, 2);
       const [cx, cz] = P(ax, c, a + w / 2, sgn * (o0 + dd / 2));
-      spec.place(cx, cz, w, dd, ang);
+      if (!isHeroFrontage(cx, cz)) spec.place(cx, cz, w, dd, ang);
       a += w + spec.space;
     }
   }

@@ -92,6 +92,15 @@ export class Pedestrians {
     walk.play(); idle.play(); idle.weight = 0;
     walk.time = rnd() * model.walk.duration;
     idle.time = rnd() * model.idle.duration;
+    // Soft contact shadow disc under each pedestrian's feet
+    const sc = document.createElement("canvas"); sc.width = sc.height = 64;
+    const sx = sc.getContext("2d")!;
+    const sg = sx.createRadialGradient(32, 32, 4, 32, 32, 30);
+    sg.addColorStop(0, "rgba(8,8,10,0.55)"); sg.addColorStop(1, "rgba(8,8,10,0)");
+    sx.fillStyle = sg; sx.fillRect(0, 0, 64, 64);
+    const sMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sc), transparent: true, depthWrite: false, opacity: 0.72, polygonOffset: true, polygonOffsetFactor: -4 });
+    const disc = new THREE.Mesh(new THREE.PlaneGeometry(0.95 / s, 0.95 / s), sMat);
+    disc.rotation.x = -Math.PI / 2; disc.position.y = 0.025 / s; obj.add(disc);
     const starts = this.nodes.filter((n) => n.edges.some((e) => !e.cross));     // grid-edge corners only have crossings
     const from = starts[Math.floor(rnd() * starts.length)];
     const edges = from.edges.filter((e) => !e.cross);
