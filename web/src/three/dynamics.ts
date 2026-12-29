@@ -2,7 +2,7 @@
 // {steer in [-1,1] (+ = left), throttleBrake in [-1,1] (+ throttle, - brake)} as in MetaDrive.
 // Kinematic bicycle + steering-rate limit + friction-limited lateral acceleration + longitudinal forces.
 import { WB } from "./petalCar";
-import { colliders, onRoad } from "./street";
+import { colliders, onRoad } from "./city/network";
 import { gearbox } from "./gearbox";
 
 export type Gear = "P" | "R" | "N" | "D";
@@ -52,7 +52,7 @@ export class EgoDynamics {
   reset(x: number, z: number, h: number) {
     this.x = x; this.z = z; this.h = h; this.v = 0; this.steer = 0; this.acc = 0; this.latAcc = 0;
     this.pitch = 0; this.roll = 0; this.heave = 0; this.pitchVel = 0; this.rollVel = 0; this.heaveVel = 0;
-    this.gear = "D"; this.snapPrev();
+    this.gear = "D"; this.lastBrakeSteer = 0; this.snapPrev();
   }
 
   /** select a gear: only at (near) standstill, like an automatic gearbox with a brake interlock */
@@ -76,8 +76,7 @@ export class EgoDynamics {
     this.heave += this.heaveVel * dt;
   }
 
-  step(dt: number, a: Action, others: { x: number; z: number; h: number; hl: number; hw: number; id: number; kind?: "pedestrian" }[]): Hit | null {
-    this.snapPrev();
+  private integrate(dt: number, a: Action, cut: number) {
     // steering actuator: first-order lag + rate limit (driver feel and autopilot share it)
     const target = Math.max(-1, Math.min(1, a.steer)) * this.maxSteer;
     const rate = 1.6; // rad/s road-wheel
@@ -90,7 +89,7 @@ export class EgoDynamics {
     // Reverse is unchanged: slow, tops out near 13 km/h.
     const sp = Math.abs(this.v);
     const drive = tb <= 0 || !driven ? 0 : rev ? -tb * 2.2 * Math.max(0, 1 - sp / 3.6)
-      : tb * Math.min(6.8, 160 / Math.max(sp, 1)) * gearbox.cut * Math.max(0, 1 - sp / 76);
+      : tb * Math.min(6.8, 160 / Math.max(sp, 1)) * cut * Math.max(0, 1 - sp / 76);
     const brake = tb < 0 ? -tb * 9.0 : this.gear === "P" ? 9.0 : 0;
     const resist = 0.12 + 0.00045 * this.v * this.v;
     let acc = drive - Math.sign(this.v) * (brake + resist);
@@ -105,8 +104,70 @@ export class EgoDynamics {
     this.latAcc = this.v * this.v * curv;
     const nh = this.h + this.v * curv * dt;
     const nx = this.x + Math.cos(nh) * this.v * dt, nz = this.z - Math.sin(nh) * this.v * dt;
+    return { nx, nz, nh };
+  }
+
+  private lastBrakeSteer = 0;
+
+  /** Check that a full stop still fits on the mapped road after the next command.
+   * No traffic information enters this check. Only the ego state and static kerbs are used. */
+  guardKerb(dt: number, a: Action): Action {
+    const probe = new EgoDynamics();
+    const canStop = (first: Action) => {
+      probe.x = this.x; probe.z = this.z; probe.h = this.h;
+      probe.v = this.v; probe.acc = this.acc; probe.steer = this.steer; probe.gear = this.gear;
+      const brake = { steer: first.steer, throttleBrake: -1 };
+      const steps = Math.ceil((Math.abs(this.v) / 9 + 1) / dt);
+      for (let i = 0; i < steps; i++) {
+        const { nx, nz, nh } = probe.integrate(dt, i === 0 ? first : brake, 1);
+        if (!probe.fitsRoad(nx, nz, nh, true)) return false;
+        // Near standstill the actuator filter decays asymptotically.
+        if (Math.abs(probe.v) < 1e-6 && probe.acc * (probe.gear === "R" ? -1 : 1) < 1e-4) return true;
+        probe.x = nx; probe.z = nz; probe.h = nh;
+      }
+      return false;
+    };
+    if (canStop(a)) {
+      this.lastBrakeSteer = a.steer;
+      return a;
+    }
+    // Keep following the requested trajectory at a lower acceleration when
+    // possible. Full braking is the last resort, not the first response.
+    for (const cap of [.15, 0, -.25, -.5]) {
+      if (a.throttleBrake <= cap) continue;
+      const reduced = {...a, throttleBrake: cap};
+      if (canStop(reduced)) {
+        this.lastBrakeSteer = a.steer;
+        return reduced;
+      }
+    }
+    // Preserve the previous feasible stopping trajectory when a new command would cross a kerb.
+    // At rest, steer toward the requested escape before attempting motion.
+    const candidates = Math.abs(this.v) < .05 ? [a.steer, this.lastBrakeSteer, 0] : [this.lastBrakeSteer, a.steer, 0];
+    for (const steer of candidates) {
+      const brake = { ...a, steer, throttleBrake: -1 };
+      if (canStop(brake)) {
+        this.lastBrakeSteer = steer;
+        return brake;
+      }
+    }
+    return { ...a, throttleBrake: -1 };
+  }
+
+  private fitsRoad(x: number, z: number, h: number, checkSides = false) {
+    const co = Math.cos(h), si = Math.sin(h);
+    for (let i = -1; i <= 1; i += checkSides ? 1 : 2) {
+      const cx = x + co * i * this.L / 2, cz = z - si * i * this.L / 2;
+      const dx = si * this.W / 2, dz = co * this.W / 2;
+      if (!onRoad(cx - dx, cz - dz) || !onRoad(cx + dx, cz + dz)) return false;
+    }
+    return true;
+  }
+
+  step(dt: number, a: Action, others: { x: number; z: number; h: number; hl: number; hw: number; id: number; kind?: "pedestrian" }[]): Hit | null {
+    this.snapPrev();
+    const { nx, nz, nh } = this.integrate(dt, a, gearbox.cut);
     this.stepSuspension(dt);
-    this.wheelSpin += (this.v * dt) / 0.335;
     const speed = Math.abs(this.v);
     // collisions: vehicles (oriented boxes), buildings/poles, kerbs (the car does not drive through them)
     for (const o of others) {
@@ -121,14 +182,11 @@ export class EgoDynamics {
         this.v = 0; this.acc = 0; this.latAcc = 0; return hit;
       }
     }
-    const corners = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([a1, b1]) => {
-      const fx = Math.cos(nh), fz = -Math.sin(nh), lx = fz, lz = -fx;
-      return [nx + fx * a1 * this.L / 2 + lx * b1 * this.W / 2, nz + fz * a1 * this.L / 2 + lz * b1 * this.W / 2];
-    });
-    if (corners.some(([cx, cz]) => !onRoad(cx, cz))) {
+    if (!this.fitsRoad(nx, nz, nh)) {
       const hit: Hit = { kind: "kerb", speed };
       this.v = 0; this.acc = 0; this.latAcc = 0; return hit;
     }
+    this.wheelSpin += (this.v * dt) / 0.335;
     this.x = nx; this.z = nz; this.h = nh; this.odometer += speed * dt;
     return null;
   }

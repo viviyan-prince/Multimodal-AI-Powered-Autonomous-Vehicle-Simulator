@@ -12,7 +12,7 @@ export const LANE_W = 3.5, HALF = 7.5, WALK = 3.5, KERB_H = 0.15;
 export const STOP = 13.5;
 export const CURVE_R = 60, CURVE_CZ = -60;
 /** roundabout geometry: island radius, circulating lane centre radius and width, approach lane end distance */
-export const RB = { island: 11.5, ring: 16.5, width: 7, entry: 25 };
+export const RB = { island: 11.5, ring: 16.5, width: 7, entry: 25, outerApron: 0.6 };
 export const WORLD = { x0: -1060, x1: 1060, z0: -580, z1: 700 };
 
 export interface Arc { cx: number; cz: number; r: number; phi0: number; sgn: 1 | -1; ang: number }  // phi CCW in (x, -z)
@@ -100,7 +100,7 @@ export function onRoad(x: number, z: number) {
   for (const j of junctions) if (j.type === "roundabout") {
     const d = Math.hypot(x - j.x, z - j.z);
     if (d < RB.island) return false;
-    if (d <= RB.ring + RB.width / 2) return true;
+    if (d <= RB.ring + RB.width / 2 + RB.outerApron) return true;
   }
   for (const r of ROAD_DEFS) {
     const H = halfWidth(r), along = r.axis === 0 ? x : z, across = r.axis === 0 ? z : x;
@@ -337,11 +337,14 @@ function ringConnector(j: Junction, a: Lane, b: Lane, turn: "left" | "right" | "
   const fa = a.fwd.clone(), fb = b.fwd.clone();
   // angles in (x, z) around the centre; clockwise seen from above (north up) = increasing atan2(z, x)
   const angIn = Math.atan2(P0.y - C.y, P0.x - C.x) + 0.5, angOut0 = Math.atan2(P1.y - C.y, P1.x - C.x) - 0.5;
-  let angOut = angOut0; while (angOut < angIn + 0.2) angOut += 2 * Math.PI;
+  // First exits can have less than 0.2 rad of circular travel. Only wrap negative sweeps.
+  let angOut = angOut0; while (angOut < angIn) angOut += 2 * Math.PI;
   const ringPt = (ph: number) => V2(C.x + R * Math.cos(ph), C.y + R * Math.sin(ph));
   const tang = (ph: number) => V2(-Math.sin(ph), Math.cos(ph));       // direction of increasing angle in (x, z)
   const A = ringPt(angIn), B = ringPt(angOut);
-  const k0 = P0.distanceTo(A) * 0.5, k1 = P1.distanceTo(B) * 0.5;
+  // Keep the tangent longer on tight first exits to clear the kerb with the front overhang.
+  const handle = turn === "left" ? 0.55 : 0.5;
+  const k0 = P0.distanceTo(A) * handle, k1 = P1.distanceTo(B) * handle;
   const pts = [P0, ...bezier(P0, P0.clone().addScaledVector(fa, k0), A.clone().addScaledVector(tang(angIn), -k0), A, 10)];
   const n = Math.max(2, Math.ceil(((angOut - angIn) * R) / 1.0));
   for (let k = 1; k <= n; k++) pts.push(ringPt(angIn + ((angOut - angIn) * k) / n));
@@ -369,6 +372,18 @@ function buildSignals() {
 export function buildNetwork() {
   colliders.length = 0;
   buildLanes(); buildJunctions(); buildSignals();
+  // Approximate the island by inscribed strips, never a square whose
+  // corners protrude into the visible circulating roadway. The exact
+  // circular kerb remains enforced by onRoad(). These also feed LiDAR.
+  for (const j of junctions) {
+    if (j.type !== "roundabout") continue;
+    const count = 24, width = 2 * RB.island / count;
+    for (let k = 0; k < count; k++) {
+      const lo = -RB.island + k * width, hi = lo + width;
+      const hz = Math.sqrt(Math.max(0, RB.island ** 2 - Math.max(Math.abs(lo), Math.abs(hi)) ** 2));
+      if (hz > 0) colliders.push({ cx: j.x + (lo + hi) / 2, cz: j.z, hx: width / 2, hz, h: 1.2 });
+    }
+  }
 }
 
 // ---------------- static HD map for the AI backend ----------------
@@ -397,7 +412,7 @@ export function mapJson() {
   return {
     version: 2, frame: "X=x, Y=-z", segments: out,
     junctions: junctions.filter((j) => j.kind !== "corner").map((j) => ({ id: j.id, name: j.name, centre: [j.x, -j.z], type: j.type,
-      kind: j.kind, priority_axis: j.prioAxis, half: [j.hx, j.hz], ring: j.type === "roundabout" ? { radius: RB.ring, width: RB.width, island: RB.island } : null })),
+      kind: j.kind, priority_axis: j.prioAxis, half: [j.hx, j.hz], ring: j.type === "roundabout" ? { radius: RB.ring, width: RB.width, island: RB.island, outer_apron: RB.outerApron } : null })),
     connectors: connectors.map((c) => ({ id: c.id, junction: c.jn.id, from: c.from.id, s_from: r2(c.sFrom), to: c.to.id, s_to: r2(c.sTo), turn: c.turn,
       pts: c.pts.filter((_, k) => k % 2 === 0 || k === c.pts.length - 1).map((p) => [r2(p.x), r2(-p.y)]) })),
   };

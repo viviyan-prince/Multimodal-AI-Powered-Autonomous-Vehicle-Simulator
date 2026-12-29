@@ -20,12 +20,24 @@ Windows 10/11 64-bit, Git, internet. NVIDIA GPU recommended.
 ```powershell
 .\start_simulator.bat            # install what is missing, build web, serve :8091/three.html
 .\start_simulator.bat --setup    # set up only
-.venv\Scripts\python -m pytest tests/test_threejs_model.py tests/test_threejs_map.py tests/test_recovery.py tests/test_recovery_junction.py tests/test_side_lane.py tests/test_petaledge_auth.py tests/test_petaledge_phase2.py
+.venv\Scripts\python -m pytest tests/test_threejs_model.py tests/test_threejs_pipeline.py tests/test_threejs_map.py tests/test_recovery.py tests/test_recovery_junction.py tests/test_side_lane.py tests/test_petaledge_auth.py tests/test_petaledge_phase2.py
 ```
 
 - `AVSIM_PORT` changes the port. After web changes rebuild (`cd web; npm run build`): the server serves `web/dist`.
 - Two environments: `.venv` (simulator, from `uv.lock`, Python 3.11, torch cu118) and `.venv-petaledge` (CPU model process, `petaledge_runtime/requirements.txt`). Keep them separate: their numpy versions differ.
 - Tests marked `legacy` need `best.pt` and skip without it. The full suite takes about 8 minutes and rewrites some files in `reports/`; run it only when needed.
+
+### Checking the driving backend
+
+Run `.venv\Scripts\python -m pytest tests/test_threejs_pipeline.py -s` to see the inference device and timings. This sends a recorded image through the actual WebSocket handler, YOLO26s and ByteTrack, resets the session, and checks emergency braking with a synthetic LiDAR return. Automatic device selection falls back to CPU if the installed PyTorch build lacks compatible native GPU kernels. A detected GPU alone does not establish that inference works.
+
+Run `.venv\Scripts\python -m avsim.eval.scenario_suite --runs 220 --out reports/threejs_local.json` for repeatable driving scenarios. The suite substitutes synthetic detections for YOLO. It runs three 60 Hz physics steps per sensor packet and omits gearbox torque cuts. Compare runs using the same physics version. Older Phase 0.5 reports treated normalized steering commands as radians. Each new collision record includes ego speed, the actor position relative to the car and the decision state.
+
+### Kerb and left-turn checks
+
+Run `.venv\Scripts\python -m pytest tests/test_left_turn_clearance.py -q -s` after installing the web dependencies. Check that the browser tests ran without skips. The test bundles the actual TypeScript vehicle model and city map with esbuild, then sends steering and pedal commands from the Python controller to Node. The city sweep starts each left turn 35 m before its connector at 40 km/h, with updates every 100 ms and 50 ms of command delay. Traffic is absent and junction entry is permitted. It requires the car to reach the exit lane without a kerb impact. A separate check starts the car facing the pavement.
+
+Ordinary left turns use a tangent arc with kerb clearance and smooth entry and exit offsets in `avsim/control/route_follower.py`. First exits at roundabouts use the shared connector map in `web/src/three/city/network.ts`. The browser checks whether the car can brake to a stop on the mapped road before applying an autopilot command. Manual steering and the physical collision checks remain active. After editing the network, keep the exported connectors in `avsim/eval/threejs_v2_map.json` synchronized with `mapJson()`.
 
 ## Architecture (Three.js path)
 

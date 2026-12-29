@@ -359,12 +359,16 @@ async def ws_three(ws: WebSocket):
                 break
             if msg.get("bytes") is not None:
                 data = msg["bytes"]
-                n = struct.unpack_from("<I", data, 0)[0]
-                meta = json.loads(data[4:4 + n])
+                seq = None
                 try:
+                    n = struct.unpack_from("<I", data, 0)[0]
+                    if n >= len(data) - 4:
+                        raise ValueError("incomplete sensor packet")
+                    meta = json.loads(data[4:4 + n])
+                    seq = meta.get("seq")
                     reply = petaledge.guard_reply(meta, await loop.run_in_executor(three_pool, sess.step, meta, data[4 + n:]))
                 except Exception as e:          # report, keep the link (the browser treats it as stale perception)
-                    reply = {"type": "error", "seq": meta.get("seq"), "text": f"{type(e).__name__}: {e}"}
+                    reply = {"type": "error", "seq": seq, "text": f"{type(e).__name__}: {e}"}
                 await send(json.dumps(_json_safe(reply), separators=(",", ":")))
             elif msg.get("text"):
                 cmd = json.loads(msg["text"])
@@ -386,7 +390,7 @@ async def ws_three(ws: WebSocket):
                     fut = THREE["pending"].get(cmd.get("id"))
                     if fut is not None and not fut.done():
                         fut.set_result({k: cmd.get(k) for k in ("ok", "message", "state")})
-    except (WebSocketDisconnect, RuntimeError):
+    except WebSocketDisconnect:
         pass
     except Exception as e:
         import traceback

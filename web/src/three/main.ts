@@ -8,10 +8,13 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { makeMaterials, setSeed, rnd, M, NIGHT_MATS } from "./kit";
 import { DayNight, VehicleGlow } from "./daynight";
 import { buildCar } from "./petalCar";
-import { buildWorld, lanes, allLanes, laneAt, lanePoint, laneLocal, laneHeading, signals, signalState, stopLines, mapJson, ROADS, onRoad, inIntersection, type Lane } from "./street";
+import { buildWorld, lanes, allLanes, laneAt, lanePoint, laneLocal, laneHeading, signals, signalState, stopLines, mapJson, ROADS, onRoad, inIntersection, colliders, type Lane } from "./street";
+import { DualCameraRig, type CameraMode } from "./cameraControllers";
+import { TurnIndicatorController, type TurnIndicatorOutput } from "./turnIndicator";
 import { Traffic, pickType, PAINTS } from "./traffic";
 import { GlbFleet } from "./fleet";
 import { gearbox } from "./gearbox";
+import { LidarBrake, emergencyDistance, slowdownCap } from "./lidarBrake";
 import { EgoDynamics, obbOverlap, type Action, type Gear } from "./dynamics";
 import { AICamera, Lidar, EGO_LAYER, idColor, decodeId, AI_W, AI_H, AI_HFOV, AI_VFOV } from "./sensors";
 import { AILink, drawAIWindow, drawOverlay, drawRadarObjects, type AIReply } from "./ailink";
@@ -101,42 +104,45 @@ export const lidar = new Lidar();
 
 // ---------------- input (game-style ramps, same feel as the MetaDrive UI) ----------------
 export const keys: Record<string, boolean> = {};
-type ViewMode = "fpv" | "chase" | "orbit";
-const camLabel = (v: ViewMode) => (v === "fpv" ? "driver" : v === "chase" ? "chase" : "360");
-let view: ViewMode = "fpv", paused = false;
-let orbitYaw = Math.PI - 0.7, orbitPitch = 0.28, orbitDist = 6.2, orbitAuto = true, orbitDrag = false, orbitSnap = true;
-let orbitLastX = 0, orbitLastY = 0;
+type ViewMode = CameraMode | "fpv" | "chase" | "orbit";
+const cameraRig = new DualCameraRig();
+const camLabel = (m: CameraMode) => (m === "interior" ? "INTERIOR 360°" : "EXTERIOR 360°");
+let paused = false;
+let camDrag = false, camLastX = 0, camLastY = 0;
 renderer.domElement.addEventListener("pointerdown", (e) => {
-  if (view !== "orbit" || e.button !== 0) return;
-  orbitDrag = true; orbitAuto = false; orbitLastX = e.clientX; orbitLastY = e.clientY;
+  if (e.target !== renderer.domElement || e.button !== 0) return;
+  camDrag = true; camLastX = e.clientX; camLastY = e.clientY;
   renderer.domElement.setPointerCapture(e.pointerId);
 });
 renderer.domElement.addEventListener("pointermove", (e) => {
-  if (!orbitDrag || view !== "orbit") return;
-  orbitYaw -= (e.clientX - orbitLastX) * 0.008;
-  orbitPitch = Math.max(0.06, Math.min(1.42, orbitPitch + (e.clientY - orbitLastY) * 0.006));
-  orbitLastX = e.clientX; orbitLastY = e.clientY;
+  if (!camDrag) return;
+  cameraRig.rotate(e.clientX - camLastX, e.clientY - camLastY);
+  camLastX = e.clientX; camLastY = e.clientY;
 });
-const endOrbit = (e: PointerEvent) => {
-  if (!orbitDrag) return;
-  orbitDrag = false;
+const endCamDrag = (e: PointerEvent) => {
+  if (!camDrag) return;
+  camDrag = false;
   try { renderer.domElement.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
 };
-renderer.domElement.addEventListener("pointerup", endOrbit);
-renderer.domElement.addEventListener("pointercancel", endOrbit);
+renderer.domElement.addEventListener("pointerup", endCamDrag);
+renderer.domElement.addEventListener("pointercancel", endCamDrag);
 renderer.domElement.addEventListener("wheel", (e) => {
-  if (view !== "orbit") return;
+  if (e.target !== renderer.domElement) return;
   e.preventDefault();
-  orbitDist = Math.max(3.2, Math.min(22, orbitDist * (1 + Math.sign(e.deltaY) * 0.1)));
+  cameraRig.zoom(e.deltaY);
 }, { passive: false });
-renderer.domElement.addEventListener("dblclick", () => {
-  if (view !== "orbit") return;
-  orbitYaw = Math.PI - 0.7; orbitPitch = 0.28; orbitDist = 6.2; orbitAuto = true;
+renderer.domElement.addEventListener("dblclick", (e) => {
+  if (e.target !== renderer.domElement) return;
+  cameraRig.resetCurrent();
 });
 const INPUT = Q.get("input") !== "0";            // ?input=0: ignore the keyboard (automated tests in a visible window)
 addEventListener("blur", () => { for (const k in keys) keys[k] = false; });     // no stuck keys after Alt-Tab
 addEventListener("keydown", (e) => {
   if (!INPUT) return;
+  const editing = e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
+  if (editing) return;
+  const tookOver = apEngaged && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code);
+  if (tookOver) disengage("keyboard override");
   keys[e.code] = true;
   if (e.code === "KeyC" && !e.repeat) command("camera", {}, "keyboard");
   if (e.code === "KeyI" && !e.repeat) command("ignition", {}, "keyboard");
@@ -150,13 +156,17 @@ addEventListener("keydown", (e) => {
   if (gearKey[e.code] && !e.repeat) command("gear", { position: gearKey[e.code] }, "keyboard");
   if (e.code === "F2") { e.preventDefault(); debugHud = !debugHud; hud.style.display = debugHud ? "block" : "none"; }
   if (e.code === "KeyP") paused = !paused;
-  if (e.code === "Backspace") { disengage("restart"); spawn(START, 40); link?.reset(); msg(""); }
-  if (e.code === "Tab" && !e.repeat) command(apEngaged ? "manual" : "autopilot", {}, "keyboard");
+  if (e.code === "Backspace") { disengage("restart"); spawn(START, 40); resetDrivingSensors(); link?.reset(); msg(""); }
+  if (e.code === "Tab" && !e.repeat && !apEngaged) command("autopilot", {}, "keyboard");
   if ((e.code === "Equal" || e.code === "NumpadAdd") && !e.repeat) command("set_speed", { kmh: setKmh + 5 }, "keyboard");
   if ((e.code === "Minus" || e.code === "NumpadSubtract") && !e.repeat) command("set_speed", { kmh: setKmh - 5 }, "keyboard");
   if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab"].includes(e.code)) e.preventDefault();
+}, { capture: true });
+addEventListener("keyup", (e) => { keys[e.code] = false; }, { capture: true });
+addEventListener("focusin", (e) => {
+  if (e.target instanceof HTMLElement && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)))
+    for (const k in keys) keys[k] = false;
 });
-addEventListener("keyup", (e) => { keys[e.code] = false; });
 const drv = { thr: 0, brk: 0, st: 0 };
 export function manualAction(dt: number): Action {
   const up = keys.KeyW || keys.ArrowUp, dn = keys.KeyS || keys.ArrowDown, l = keys.KeyA || keys.ArrowLeft, r = keys.KeyD || keys.ArrowRight;
@@ -169,51 +179,14 @@ export function manualAction(dt: number): Action {
   return { steer: drv.st, throttleBrake: drv.brk > 0.02 ? -drv.brk : drv.thr };
 }
 
-// ---------------- cameras (smooth damped chase + subtle natural driver head motion; AI camera unaffected) ----------------
-const cp = new THREE.Vector3(), ct = new THREE.Vector3(); let snap = true;
-let chaseYaw = 0, headLat = 0, headLong = 0, headRoll = 0, roadPhase = 0;
-function wrapCamAngle(a: number) {
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
-}
-function setCam(dt: number, pose: { x: number; z: number; h: number; steer: number }) {
-  if (view === "fpv") {
-    car.g.updateMatrixWorld(true);
-    const speedFactor = Math.min(1, Math.abs(ego.v) / 22);
-    const kH = 1 - Math.exp(-8 * dt);
-    headLat += (Math.max(-0.04, Math.min(0.04, ego.latAcc * 0.0045)) - headLat) * kH;
-    headLong += (Math.max(-0.035, Math.min(0.035, -ego.acc * 0.004)) - headLong) * kH;
-    headRoll += (Math.max(-0.025, Math.min(0.025, -ego.latAcc * 0.0028)) - headRoll) * kH;
-    roadPhase += dt * (4 + Math.abs(ego.v) * 0.55);
-    const bob = (Math.sin(roadPhase) * 0.0025 + Math.sin(roadPhase * 2.3) * 0.0012) * speedFactor;
-    const eye = new THREE.Vector3(-0.2 + headLong, 1.21 + bob, 0.37 + headLat).applyMatrix4(car.tilt.matrixWorld);   // right-hand drive seat
-    const y = pose.h + pose.steer * 0.32, pt = -0.08 + headLong * 0.45;
-    cam.position.copy(eye); cam.up.set(0, 1, 0);
-    cam.lookAt(eye.x + Math.cos(y) * Math.cos(pt), eye.y + Math.sin(pt), eye.z - Math.sin(y) * Math.cos(pt));
-    if (Math.abs(headRoll) > 1e-4) cam.rotateZ(headRoll);
-    if (cam.fov !== 66) { cam.fov = 66; cam.near = 0.06; cam.updateProjectionMatrix(); }
-    snap = true;
-  } else if (view === "orbit") {
-    if (orbitAuto && !orbitDrag) orbitYaw += dt * 0.35;
-    const a = pose.h + orbitYaw, ce = Math.cos(orbitPitch), se = Math.sin(orbitPitch);
-    const want = new THREE.Vector3(pose.x - Math.cos(a) * orbitDist * ce, Math.max(0.45, 0.9 + se * orbitDist), pose.z + Math.sin(a) * orbitDist * ce);
-    const at = new THREE.Vector3(pose.x, 0.85, pose.z);
-    const alpha = orbitSnap ? 1 : 1 - Math.exp(-10 * dt);
-    cp.lerp(want, alpha); ct.lerp(at, alpha); orbitSnap = false; snap = true;
-    cam.up.set(0, 1, 0); cam.position.copy(cp); cam.lookAt(ct);
-    if (cam.fov !== 54) { cam.fov = 54; cam.near = 0.2; cam.updateProjectionMatrix(); }
-  } else {
-    if (snap) chaseYaw = pose.h;
-    chaseYaw += wrapCamAngle(pose.h - chaseYaw) * (snap ? 1 : 1 - Math.exp(-6.5 * dt));
-    const D = 6.3 + Math.abs(ego.v) * 0.065, e = 0.3;
-    const want = new THREE.Vector3(pose.x - Math.cos(chaseYaw) * D * Math.cos(e), 1 + Math.sin(e) * D, pose.z + Math.sin(chaseYaw) * D * Math.cos(e));
-    const look = pose.h + pose.steer * 0.28;
-    const at = new THREE.Vector3(pose.x + Math.cos(look) * 1.4, 1.05, pose.z - Math.sin(look) * 1.4);
-    cp.lerp(want, snap ? 1 : 1 - Math.exp(-7 * dt)); ct.lerp(at, snap ? 1 : 1 - Math.exp(-12 * dt)); snap = false;
-    cam.up.set(0, 1, 0); cam.position.copy(cp); cam.lookAt(ct);
-    if (cam.fov !== 58) { cam.fov = 58; cam.near = 0.25; cam.updateProjectionMatrix(); }
-  }
+// ---------------- cameras (independent Interior 360° & Exterior 360° controllers; AI camera unaffected) ----------------
+function setCam(dt: number, pose: { x: number; z: number; h: number; heave: number }) {
+  car.g.updateMatrixWorld(true);
+  cameraRig.update(dt, {
+    x: pose.x, z: pose.z, h: pose.h, heave: pose.heave,
+    speed: ego.v, acc: ego.acc, latAcc: ego.latAcc,
+    tiltWorldMatrix: car.tilt.matrixWorld,
+  }, colliders, cam);
 }
 
 // ---------------- HUD, AI preview, radar ----------------
@@ -253,16 +226,31 @@ const AI_URL = Q.get("ai") === "0" ? null : Q.get("ai") || (location.port !== "5
 export const link = AI_URL ? new AILink(AI_URL, () => ({ map: mapJson(), model: Q.get("model") === "best" ? "best" : "coco", set_kmh: setKmh,
   camera: { width: AI_W, height: AI_H, hfov_deg: AI_HFOV, vfov_deg: AI_VFOV, height_m: 1.32, forward_m: 0.45 },
   vehicle: { max_steer_deg: (ego.maxSteer * 180) / Math.PI, wheelbase_m: WB } })) : null;
+const brakeMonitor = new LidarBrake();
+let scanTime = -Infinity, localBrake = false, scanGear = "";
+let scanPose = { x: 0, z: 0, h: 0 };
+function scanLidar() {
+  // AI capture and the physics loop can request the same scan in one step.
+  // Count it once, including during the five-scan AEB release window.
+  if (scanTime === simT && scanGear === ego.gear) return;
+  lidar.scan(ego.x, ego.z, ego.h, obstacles());
+  scanTime = simT;
+  scanGear = ego.gear;
+  scanPose = { x: ego.x, z: ego.z, h: ego.h };
+
+}
+
 async function aiTick(now: number) {
   if (aiBusy || now - lastAi < 50) return;
   lastAi = now; aiBusy = true;
+  const generation = link?.generation, capturedWall = performance.now(), gear = ego.gear;
   // Keep AI camera strictly aligned with physics pose (unaffected by display interpolation / driver head motion)
   const savedPos = car.g.position.clone(), savedRot = car.g.rotation.clone();
   car.g.position.set(ego.x, 0, ego.z); car.g.rotation.y = ego.h; car.g.updateMatrixWorld(true);
   aiCam.mount(car.g); aiCam.render(scene); perf.ai.push(aiCam.lastMs);
   car.g.position.copy(savedPos); car.g.rotation.copy(savedRot); car.g.updateMatrixWorld(true);
   const pose = { x: ego.x, z: ego.z, h: ego.h, v: ego.v, steer: ego.steer }, t = simT, camWorld = aiCam.cam.matrixWorld.clone(), odoCap = odo;
-  lidar.scan(ego.x, ego.z, ego.h, obstacles()); perf.lidar.push(lidar.lastMs); drawRadar();
+  scanLidar(); perf.lidar.push(lidar.lastMs); drawRadar();
   const cloud = Array.from(lidar.cloud, (v) => Math.round(v * 1e4) / 1e4);
   const mode = control.mode(), act = { ...lastAction }, d = { ...drv };
   try {
@@ -272,28 +260,30 @@ async function aiTick(now: number) {
     capOdo.set(aiSeq, odoCap); capOdo.delete(aiSeq - 40);        // odometer when this packet's LiDAR scan was taken
     if (link?.ready && !aiPaused) {
       const [buf, bmp] = await Promise.all([blob.arrayBuffer(), createImageBitmap(blob)]);
+      if (generation !== link.generation || gear !== ego.gear || mode !== control.mode()) { bmp.close(); return; }
       link.send({ seq: aiSeq, t, pose, lidar: cloud, mode, set_kmh: setKmh,
         driver: { throttle: d.thr, brake: d.brk, steer: d.st, steer_cmd: act.steer, tb_cmd: act.throttleBrake,
           indicator_left: veh.indicator === "left", indicator_right: veh.indicator === "right" },
         cmd: { turn: apEngaged ? veh.turnReq : null, stop: apEngaged && veh.stopReq, route: apEngaged ? nav.packetRoute() : null },
-        vehicle: { ignition: veh.ignition, headlights: veh.headlights, camera: camLabel(view), indicator: veh.indicator,
-          horn: veh.horn, recording: veh.recording, gear: ego.gear } }, buf, camWorld, bmp);
+        vehicle: { ignition: veh.ignition, headlights: veh.headlights, camera: cameraRig.mode, indicator: veh.indicator,
+          horn: veh.horn, recording: veh.recording, gear } }, buf, camWorld, bmp, capturedWall);
     } else if (now - lastPreview > 200) { lastPreview = now; const bmp = await createImageBitmap(blob); aiCtx.drawImage(bmp, 0, 0, AI_W, AI_H); bmp.close(); }
   } finally { aiBusy = false; }
   for (const k of ["ai", "read", "enc", "lidar"] as const) if (perf[k].length > 200) perf[k].splice(0, 100);
 }
 
 // ---------------- driving modes: MANUAL / AUTOPILOT (same physics; autopilot = decision engine output) ----------------
-let apEngaged = false, setKmh = 40, apNote = "", aebAssist = false;
+let apEngaged = false, setKmh = 40, apNote = "", aebAssist = false, manualKerbBrake = false, manualSlowdown = false;
 const SHORT: Record<string, string> = { COLLISION_RISK: "BRAKE!", AEB_ACTIVE: "AEB", RED_LIGHT: "RED LIGHT!", PEDESTRIAN: "PEDESTRIAN",
   OBSTACLE_AHEAD: "OBSTACLE", LANE_DEPARTURE: "LANE DEPART", PERCEPTION_DEGRADED: "AI DEGRADED", SIGNAL_UNKNOWN: "SIGNAL ?",
-  SIGNAL_RED: "RED SIGNAL", SIGNAL_YELLOW: "AMBER", FORWARD_VEHICLE: "VEHICLE AHEAD", AI_LINK: "AI LINK LOST",
-  REAR_AEB: "REAR BRAKE!", REAR_OBSTACLE: "OBSTACLE BEHIND", RECOVERY_FAILED: "CANNOT RECOVER" };
+  KERB_BRAKE: "KERB AHEAD", SIGNAL_RED: "RED SIGNAL", SIGNAL_YELLOW: "AMBER", FORWARD_VEHICLE: "VEHICLE AHEAD", AI_LINK: "AI LINK LOST",
+  HAZARD_SLOWDOWN: "SLOW DOWN", REAR_AEB: "REAR BRAKE!", REAR_OBSTACLE: "OBSTACLE BEHIND", RECOVERY_FAILED: "CANNOT RECOVER" };
 function engage(): string | null {
   const r = link?.latest;
+  if (veh.emergency && Math.abs(ego.v) > .05) return "Emergency braking in progress";
   if (!veh.ignition) { toast("Autopilot unavailable: ignition off"); return "ignition off"; }
   if (!link?.ready) { toast(link ? "Autopilot unavailable: AI backend not ready" : "Autopilot unavailable: AI link disabled (?ai=0)"); return "AI backend not ready"; }
-  if (!r || link.age() > 500) { toast("Autopilot unavailable: no recent perception result"); return "no recent perception result"; }
+  if (!r || link.age() > (Math.abs(ego.v) < .3 ? 500 : 300) || r.perception_age_s == null || r.perception_age_s + link.age() / 1000 > 1) { toast("Autopilot unavailable: no recent perception result"); return "no recent perception result"; }
   if (!r.can_engage) { toast("Autopilot unavailable: outside the mapped road network"); return "outside the mapped road network"; }
   if (ego.gear === "P" || ego.gear === "N") { if (Math.abs(ego.v) < 0.3) ego.shift("D"); }
   const rec = !r.lane_ok || !!r.recovery?.active;
@@ -303,21 +293,24 @@ function engage(): string | null {
 }
 function disengage(reason: string) {
   if (!apEngaged) return;
-  apEngaged = false; drv.st = lastAction.steer; drv.thr = Math.max(lastAction.throttleBrake, 0);       // bumpless hand-back
-  if (veh.turnReq) { veh.turnReq = null; veh.indicator = null; nav.endDriverTurn({ x: ego.x, z: ego.z, h: ego.h, v: ego.v }, simT); }
+  apEngaged = false; drv.st = lastAction.steer; drv.thr = 0;       // bumpless hand-back
+  if (veh.stopReq) veh.manualStop = true;
+  if (veh.turnReq) { veh.turnReq = null; veh.manualInd = null; veh.indicator = null; nav.endDriverTurn({ x: ego.x, z: ego.z, h: ego.h, v: ego.v }, simT); }
   toast(reason === "driver" ? "Autopilot disengaged" : `Autopilot disengaged (${reason})`); evalEvent("disengage", reason);
   logEvent(reason === "driver" || reason === "command" ? "info" : "warning", "MANUAL", `Autopilot disengaged (${reason})`);
 }
 
 // ---------------- vehicle state + reusable command interface (keyboard, HUD buttons, window.__avsim.command,
 // POST /api/three/command relayed over the AI link). Every path goes through command(): one set of rules. ----------------
-export const veh = { ignition: true, headlights: false, indicator: null as null | "left" | "right", horn: false,
+export const veh = { ignition: true, headlights: false, indicator: null as null | "left" | "right", manualInd: null as null | "left" | "right", horn: false,
   turnReq: null as null | "left" | "right", stopReq: false, recording: false, manualStop: false, indicatorT: 0,
   doorOpen: false,
   /** stop {mode:"emergency"}: full braking, then held; released only by resume / autopilot activation (or a fresh accelerator press in manual) */
   emergency: false,
   /** drive {direction}: manual low-speed move in the selected gear (R or D) over a set distance, with the AEB assist */
   creep: null as null | { dir: 1 | -1; start: number; dist: number } };
+const turnIndicator = new TurnIndicatorController();
+let indOut: TurnIndicatorOutput = { state: null, blinkOn: false, leftOn: false, rightOn: false };
 let blinkTimer: ReturnType<typeof setTimeout> | null = null;
 let autoLights = false, lightsOverride = false;           // automatic headlights at night (a driver's choice wins until daylight)
 let highBeam = false, flashTimer: ReturnType<typeof setTimeout> | null = null;
@@ -346,8 +339,8 @@ function hornSound(seconds: number) {
 }
 export function vehicleStatus() {
   const r = link?.latest;
-  return { ignition: veh.ignition, mode: control.mode(), speed_kmh: Math.round(Math.abs(ego.v) * 36) / 10, gear: ego.gear, set_kmh: setKmh, camera: camLabel(view),
-    recovery: r?.recovery ?? null,
+  return { ignition: veh.ignition, mode: control.mode(), speed_kmh: Math.round(Math.abs(ego.v) * 36) / 10, gear: ego.gear, set_kmh: setKmh, camera: cameraRig.mode,
+    recovery: r?.recovery ?? null, manual_kerb_brake: manualKerbBrake, aeb_assist: aebAssist, hazard_slowdown: manualSlowdown, hazard_gap_m: Number.isFinite(brakeMonitor.gapM) ? brakeMonitor.gapM : null, throttle: lastAction.throttleBrake, steering_rad: ego.steer,
     headlights: veh.headlights, indicator: veh.indicator, turn: r?.turn ?? null, turn_request: veh.turnReq, controlled_stop: veh.stopReq,
     recording: veh.recording, ai_link: link?.state ?? "off", emergency_brake: veh.emergency, door_open: veh.doorOpen, drive: veh.creep ? (veh.creep.dir < 0 ? "reverse" : "forward") : null, alerts: (r?.alerts ?? []).map((a) => a.code) };
 }
@@ -363,7 +356,7 @@ export function command(name: string, args: Record<string, unknown> = {}, source
   switch (name) {
     case "ignition": {
       const on = onArg(veh.ignition);
-      if (!on && Math.abs(ego.v) > 1.5) return no("Ignition off refused while moving (stop first)");
+      if (!on && Math.abs(ego.v) > .05) return no("Ignition off refused while moving (stop first)");
       if (!on) { disengage("ignition off"); veh.stopReq = false; veh.emergency = false; veh.creep = null; ego.shift("P"); }
       veh.ignition = on; toast(on ? "Ignition ON" : "Ignition OFF"); return ok(on ? "ignition on" : "ignition off");
     }
@@ -377,7 +370,9 @@ export function command(name: string, args: Record<string, unknown> = {}, source
       }
       veh.stopReq = true; veh.manualStop = !apEngaged; toast("Controlled stop"); return ok(apEngaged ? "controlled stop planned by the autopilot" : "assisted stop (manual)");
     }
-    case "resume": { veh.stopReq = false; veh.manualStop = false; veh.emergency = false; toast("Resume"); return ok("resumed"); }
+    case "resume": {
+      if (veh.emergency && Math.abs(ego.v) > .05) return no("Emergency braking in progress");
+      veh.stopReq = false; veh.manualStop = false; veh.emergency = false; toast("Resume"); return ok("resumed"); }
     case "drive": {
       const dir = args.direction === "reverse" ? -1 : args.direction === "forward" ? 1 : 0;
       if (!dir) return no("drive needs direction forward or reverse");
@@ -392,11 +387,11 @@ export function command(name: string, args: Record<string, unknown> = {}, source
     }
     case "set_speed": {
       const k = Number(args.kmh); if (!Number.isFinite(k)) return no("set_speed needs kmh");
-      setKmh = Math.max(10, Math.min(50, Math.round(k))); toast(`Set speed ${setKmh} km/h`); return ok(`set speed ${setKmh} km/h`);
+      setKmh = Math.max(10, Math.min(150, Math.round(k))); toast(`Set speed ${setKmh} km/h`); return ok(`set speed ${setKmh} km/h`);
     }
     case "turn_left": case "turn_right": {
       const dir = name === "turn_left" ? "left" : "right";
-      veh.indicator = dir; veh.indicatorT = simT;
+      veh.manualInd = dir; veh.indicator = dir; veh.indicatorT = simT;
       if (!apEngaged) { toast(`Indicator ${dir}`); return ok(`indicator ${dir} (manual: driver steers)`); }
       const over = nav.beginDriverTurn();
       veh.turnReq = dir; toast(`Autopilot: ${dir} turn at the next junction${over ? " (route will be recalculated)" : ""}`);
@@ -407,6 +402,7 @@ export function command(name: string, args: Record<string, unknown> = {}, source
       if (!["P", "R", "N", "D"].includes(g)) return no("gear position must be P, R, N or D");
       if (apEngaged) return no("The autopilot selects the gear (disengage first)");
       if (!veh.ignition && g !== "P") return no("Ignition off");
+      if (veh.emergency && Math.abs(ego.v) > .05) return no("Emergency braking in progress");
       if (g === ego.gear) return ok(`gear ${g}`);
       if (!ego.shift(g)) return no("Stop the car before changing gear");
       veh.creep = null; toast(`Gear ${g}`); return ok(`gear ${g}`);
@@ -426,7 +422,7 @@ export function command(name: string, args: Record<string, unknown> = {}, source
       return ok(`route to ${st.dest?.name}: ${Math.round(st.route!.length)} m, ${Math.round(st.route!.eta_s / 60)} min, ${st.route!.legs.length} legs`);
     }
     case "cancel_navigation": { const had = useNav.getState().phase !== "idle"; nav.cancel(); if (had) toast("Navigation cancelled"); return ok(had ? "navigation cancelled" : "no active navigation"); }
-    case "cancel_turn": { veh.turnReq = null; veh.indicator = null; nav.endDriverTurn({ x: ego.x, z: ego.z, h: ego.h, v: ego.v }, simT); toast("Turn cancelled"); return ok("turn cancelled"); }
+    case "cancel_turn": { veh.turnReq = null; veh.manualInd = null; veh.indicator = null; nav.endDriverTurn({ x: ego.x, z: ego.z, h: ego.h, v: ego.v }, simT); toast("Turn cancelled"); return ok("turn cancelled"); }
     case "horn": {
       const sec = Math.min(3, Math.max(0.1, Number(args.duration_s ?? 0.6)));
       veh.horn = true; hornSound(sec); setTimeout(() => { veh.horn = false; }, sec * 1000); return ok(`horn ${sec.toFixed(1)} s`);
@@ -462,14 +458,13 @@ export function command(name: string, args: Record<string, unknown> = {}, source
     }
     case "camera": {
       const v = String(args.view ?? "next").toLowerCase();
-      if (v === "driver" || v === "fpv") view = "fpv";
-      else if (v === "chase") view = "chase";
-      else if (v === "orbit" || v === "360" || v === "360view" || v === "surround") view = "orbit";
-      else view = view === "fpv" ? "chase" : view === "chase" ? "orbit" : "fpv";
-      if (view === "orbit") { orbitYaw = Math.PI - 0.7; orbitPitch = 0.28; orbitDist = 6.2; orbitAuto = true; orbitSnap = true; }
-      const label = camLabel(view);
-      toast(view === "orbit" ? "360° view · drag to orbit, scroll to zoom" : `Camera: ${label}`);
-      return ok(`camera ${label}`);
+      if (v === "driver" || v === "fpv" || v === "interior") cameraRig.setMode("interior");
+      else if (v === "chase" || v === "orbit" || v === "exterior" || v === "360" || v === "360view" || v === "surround") cameraRig.setMode("exterior");
+      else cameraRig.toggle();
+      const label = camLabel(cameraRig.mode);
+      toast(label);
+      updateAIState();
+      return ok(`camera ${cameraRig.mode}`);
     }
     case "door": {
       const wantOpen = typeof args.open === "boolean" ? args.open : args.action === "open" ? true : args.action === "close" ? false : !veh.doorOpen;
@@ -488,36 +483,35 @@ export function command(name: string, args: Record<string, unknown> = {}, source
     default: return no(`Unknown command ${name}`);
   }
 }
+const KERB_WARNING = "Kerb ahead · braking";
 function autoAction(dt: number): Action {
   const man = manualAction(dt);
   if (!veh.ignition) { disengage("ignition off"); return man; }
-  if (keys.KeyS || keys.ArrowDown || keys.Space) { disengage("brake override"); return man; }
-  if (keys.KeyA || keys.KeyD || keys.ArrowLeft || keys.ArrowRight) { disengage("steering override"); return man; }
+  if (keys.ArrowUp || keys.ArrowDown) { disengage("pedal override"); return manualWithAssist(dt, man); }
+  if (keys.ArrowLeft || keys.ArrowRight) { disengage("steering override"); return manualWithAssist(dt, man); }
   const r = link?.latest, age = link ? link.age() : Infinity;
   let a: Action;
   // Stale perception: never brake later than the last PERCEIVED stop point (signal stop line or lead vehicle,
   // minus the distance driven since that result) would require. Brake force: decel = 9 m/s^2 * |throttleBrake|.
   const need = () => { const d = staleStopDistance(); return d === null ? 0 : (ego.v * ego.v) / (2 * Math.max(d, 0.3)) / 9.0; };
-  if (!r?.action || age > 3000) { a = { steer: lastAction.steer, throttleBrake: -Math.min(1, Math.max(0.3, need())) }; apNote = "AI LINK LOST · MINIMAL-RISK STOP"; }
+  if (!r?.action || !link?.ready || age > 1000) { a = { steer: lastAction.steer, throttleBrake: -Math.min(1, Math.max(0.3, -lastAction.throttleBrake, need())) }; apNote = "AI LINK LOST · MINIMAL-RISK STOP"; }
   else {
     a = { ...r.action }; apNote = "";
-    if (age > 1000) {
+    if (age > 300 || r.perception_age_s == null || r.perception_age_s + age / 1000 > 1) {
       a.throttleBrake = Math.min(a.throttleBrake, 0); apNote = "AI result stale · no acceleration";
       const n = need(); if (n > 0.1) a.throttleBrake = Math.min(a.throttleBrake, -Math.min(1, n));
     }
   }
-  const aeb = !!(r?.decision as { aeb?: boolean } | null)?.aeb, recovering = !!r?.recovery?.active;
-  // accelerator override: only for normal forward lane driving (never during a recovery manoeuvre or in reverse)
-  if ((keys.KeyW || keys.ArrowUp) && man.throttleBrake > a.throttleBrake && !aeb && !recovering && ego.gear === "D") a.throttleBrake = man.throttleBrake;
   // gear requested by the autopilot (D, or R during a recovery manoeuvre): brake to a standstill, then shift
-  if (rearBrakeLocal()) a.throttleBrake = -1;              // recovery reversing: same rear safety net
   const want: Gear = r?.action?.gear ?? "D";
-  if (want !== ego.gear && r?.action && age <= 1000) {
+  if (!veh.emergency && want !== ego.gear && link?.ready && r?.action && age <= 300 && r.perception_age_s != null && r.perception_age_s + age / 1000 <= 1) {
     a.throttleBrake = Math.min(a.throttleBrake, -0.6);
     if (Math.abs(ego.v) < 0.3 && ego.shift(want)) logEvent("info", "GEAR", `Gear ${want} (autopilot)`);
   }
-  if (veh.emergency) a.throttleBrake = -1;            // emergency brake: full braking, then held until resume / activation
-  return a;
+  if (veh.emergency || keys.Space) a.throttleBrake = -1;
+  const guarded = ego.guardKerb(dt, a);
+  if (guarded !== a) apNote = guarded.throttleBrake <= -.99 ? KERB_WARNING : "Kerb clearance: reducing speed";
+  return guarded;
 }
 let replySeen: unknown = null, replyOdo = 0;
 const capOdo = new Map<number, number>();
@@ -530,19 +524,14 @@ function staleStopDistance(): number | null {
   if (lead?.range_m != null) ds.push(lead.range_m - 6.0);
   return ds.length ? Math.min(...ds) - (odo - replyOdo) : null;
 }
-/** Rear AEB at frame rate: the last LiDAR rear clearance minus the distance reversed since that scan was taken
- * (own odometry), against the stopping distance at 5 m/s^2 plus 0.45 m. Covers the link round trip, which the
- * backend's per-packet check cannot see under load. */
-function rearBrakeLocal(): boolean {
-  const r = link?.latest;
-  if (ego.gear !== "R" || ego.v > -0.15 || r?.rear?.clear_m == null || !link || link.age() > 1000) return false;
-  const back = -ego.v, clearNow = r.rear.clear_m - (odo - replyOdo);
-  return clearNow < (back * back) / 10 + 0.45 + back * 0.05;
+let emLifted = false;
+function resetDrivingSensors() {
+  brakeMonitor.reset();
+  scanTime = -Infinity; scanGear = ""; localBrake = false;
+  emLifted = false; aebAssist = false; manualKerbBrake = false; manualSlowdown = false;
 }
-let aebHold = false, emLifted = false;
 const CREEP_MS = 1.4;                                  // drive command: walking pace (5 km/h)
-function manualWithAssist(dt: number): Action {
-  const a = manualAction(dt);
+function manualWithAssist(dt: number, a = manualAction(dt)): Action {
   const pedal = keys.KeyW || keys.ArrowUp;
   if (veh.creep) {
     const c = veh.creep, driver = pedal || keys.KeyS || keys.ArrowDown || keys.Space || keys.KeyA || keys.KeyD || keys.ArrowLeft || keys.ArrowRight;
@@ -555,25 +544,15 @@ function manualWithAssist(dt: number): Action {
       a.throttleBrake = v < CREEP_MS ? Math.min(0.35, 0.12 + (CREEP_MS - v) * 0.25) : -Math.min(0.4, (v - CREEP_MS) * 0.5);
     }
   }
-  const fresh = !!link && link.age() < 300;
-  const front = !!(link?.latest?.manual_aeb && fresh && ego.gear === "D");
-  const rear = (!!(link?.latest?.rear?.brake && fresh) || rearBrakeLocal()) && ego.gear === "R";   // LiDAR rear-obstacle braking while reversing
-  const req = front || rear;
-  // AEB assist overrides the driver (imminent collision only). After an AEB stop the brake is held until the
-  // driver lifts off the accelerator, so a pedal still pressed from before cannot creep the car into the obstacle.
-  if (req) aebHold = true;
-  else if (aebHold && a.throttleBrake <= 0) aebHold = false;
-  aebAssist = req || aebHold;
-  if (aebAssist) a.throttleBrake = -1;
-  if (req && veh.creep) { veh.creep = null; veh.stopReq = true; veh.manualStop = true; logEvent("warning", "DRIVE_STOPPED", "Slow move stopped: obstacle"); }
   // emergency brake in MANUAL: full braking and hold; only a fresh accelerator press (lifted first) hands control back
   if (veh.emergency) {
-    if (!pedal) emLifted = true;
+    if (Math.abs(ego.v) > .05) emLifted = false;
+    else if (!pedal) emLifted = true;
     else if (emLifted) { veh.emergency = false; veh.stopReq = false; veh.manualStop = false; logEvent("info", "EMERGENCY_RELEASED", "Emergency brake released by the driver"); }
     if (veh.emergency) a.throttleBrake = -1;
   }
   // commanded controlled stop in MANUAL: 2.25 m/s^2 assisted stop, then hold; the accelerator releases it
-  if (veh.stopReq && veh.manualStop) {
+  if (!veh.emergency && veh.stopReq && veh.manualStop) {
     if (keys.KeyW || keys.ArrowUp) { veh.stopReq = false; veh.manualStop = false; logEvent("info", "STOP_RELEASED", "Controlled stop released by the driver"); }
     else a.throttleBrake = Math.min(a.throttleBrake, Math.abs(ego.v) > 0.2 ? -0.25 : -0.6);
   }
@@ -614,7 +593,44 @@ function stepSimulation(stepDt: number) {
     replyOdo = capOdo.get(link?.latest?.seq ?? -1) ?? odo - Math.abs(ego.v) * Math.min(rt, 0.6);
   }
   if (!crashed) {
+    // Keep the emergency channel live even when camera readback or inference stalls.
+    if (simT - scanTime >= .05 - 1e-8 || scanGear !== ego.gear) scanLidar();
     lastAction = control.source(stepDt);
+    // Manual mode also needs the physical stopping envelope at an island or
+    // pavement. It never steers the car automatically at standstill.
+    const beforeKerb = manualKerbBrake;
+    manualKerbBrake = false;
+    if (!apEngaged && (Math.abs(ego.v) > .05 || lastAction.throttleBrake > 0)) {
+      const requested = lastAction;
+      lastAction = ego.guardKerb(stepDt, requested);
+      manualKerbBrake = lastAction !== requested;
+      if (manualKerbBrake && !beforeKerb) logEvent("warning", "KERB_BRAKE", "Kerb protection: steer away or select reverse when stopped");
+    }
+    // Apply the independent safety channel to the command actually being executed.
+    if (scanGear !== ego.gear) scanLidar();
+    const lidarStale = simT - scanTime > 0.25;
+    const prevAssist = aebAssist, prevSlow = manualSlowdown;
+    localBrake = brakeMonitor.update(ego, lidar.cloud, lidar.range, lastAction.steer, scanTime, scanPose);
+    const speed = Math.abs(ego.v);
+    const remoteGap = link?.latest?.manual_crossing_gap_m;
+    const capture = link?.rec(link.latest?.seq);
+    const freshCross = !apEngaged && ego.gear === "D" && !!link && link.age() < 250 &&
+      typeof remoteGap === "number" && Number.isFinite(remoteGap) && !!capture && Math.abs(capture.pose.steer - ego.steer) < .18;
+    const crossingGap = freshCross ? Math.max(0, remoteGap! - Math.max(0, odo - replyOdo)) : Infinity;
+    const crossing = freshCross && speed > .25 && crossingGap <= emergencyDistance(speed, ego.acc);
+    aebAssist = !apEngaged && (localBrake || lidarStale || crossing);
+    manualSlowdown = false;
+    if (!apEngaged && !aebAssist) {
+      const cap = Math.min(brakeMonitor.slowCap, slowdownCap(speed, crossingGap));
+      if (cap < lastAction.throttleBrake) {
+        lastAction = { ...lastAction, throttleBrake: cap };
+        manualSlowdown = true;
+      }
+    }
+    if (aebAssist && !prevAssist) logEvent("critical", "AEB_ACTIVE", "Emergency braking: imminent swept-path conflict");
+    else if (manualSlowdown && !prevSlow) logEvent("info", "HAZARD_SLOWDOWN", "Hazard ahead: reducing speed");
+    if (aebAssist && veh.creep) { veh.creep = null; veh.stopReq = true; veh.manualStop = true; logEvent("warning", "DRIVE_STOPPED", "Slow move stopped: obstacle"); }
+    if (localBrake || lidarStale || veh.emergency || crossing) lastAction = { ...lastAction, throttleBrake: -1 };
     gearbox.step(stepDt, ego.v, Math.max(0, lastAction.throttleBrake), Math.max(0, -lastAction.throttleBrake), ego.gear, veh.ignition);
     const hit = ego.step(stepDt, lastAction, obstacles()); odo += Math.abs(ego.v) * stepDt;
     if (hit && hit.speed > 0.5) {
@@ -625,7 +641,17 @@ function stepSimulation(stepDt: number) {
       logEvent("critical", "COLLISION", `Collision with ${hit.kind} at ${(hit.speed * 3.6).toFixed(1)} km/h${how}`);
     }
     if (hit && (hit.kind === "vehicle" || hit.kind === "pedestrian") && hit.speed > 0.5) { crashed = true; disengage("collision"); msg("COLLISION"); setTimeout(() => { crashed = false; msg(""); }, 2500); }
-    if (veh.indicator && !apEngaged && !veh.turnReq && simT - veh.indicatorT > 20) veh.indicator = null;     // manual indicator self-cancel
+    const ns = useNav.getState();
+    const bt = link?.latest?.turn ?? null;
+    indOut = turnIndicator.step({
+      dt: stepDt, simT, mode: apEngaged ? "AUTOPILOT" : "MANUAL",
+      ignition: veh.ignition, gear: ego.gear, speed: ego.v, steer: ego.steer, heading: ego.h,
+      driverOverride: apEngaged ? veh.turnReq : veh.manualInd,
+      backendTurn: bt ? { direction: bt.direction ?? null, state: bt.state } : null,
+      nav: ns.route ? { phase: ns.phase, routeId: ns.route.id, at: ns.at, maneuvers: ns.route.maneuvers } : null,
+    });
+    if (veh.manualInd && !apEngaged && indOut.state === null) veh.manualInd = null;
+    veh.indicator = indOut.state;
     evalTrack();
   }
   world.paintSignals(simT);
@@ -644,7 +670,7 @@ function frame(now: number) {
   car.tilt.rotation.set(ip.roll, 0, ip.pitch);
   for (const w of car.wheels) { if (w.steer) w.steer.rotation.y = ip.steer; w.spin.rotation.z = -ip.wheelSpin; }
   car.wheel.rotation.x = -(ip.steer / ego.maxSteer) * 2.4;
-  car.hands.visible = view === "fpv";
+  car.hands.visible = cameraRig.mode === "interior";
   const doorTarget = veh.doorOpen ? 1 : 0;
   if (doorPos !== doorTarget) {
     doorPos += (doorTarget - doorPos) * (1 - Math.exp(-6 * dt));
@@ -666,6 +692,8 @@ function frame(now: number) {
   const egoBraking = lastAction.throttleBrake < -0.05 || veh.emergency || (veh.stopReq && Math.abs(ego.v) < 0.2);
   const tailGlow = egoBraking ? 2.8 : 0.56 + 1.6 * dayNight.night;
   car.tail.color.setRGB(tailGlow, egoBraking ? 0.08 : 0.06 + 0.1 * dayNight.night, egoBraking ? 0.06 : 0.06 + 0.08 * dayNight.night);
+  if (indOut.leftOn) car.indLeft.color.setRGB(3.2, 1.45, 0.08); else car.indLeft.color.setRGB(0.18, 0.1, 0.02);
+  if (indOut.rightOn) car.indRight.color.setRGB(3.2, 1.45, 0.08); else car.indRight.color.setRGB(0.18, 0.1, 0.02);
   sunLight.position.set(ip.x + sun.x * 120, sun.y * 120, ip.z + sun.z * 120); sunLight.target.position.set(ip.x, 0, ip.z);
   setCam(dt, ip);
   if (freeCam) { cam.position.copy(freeCam.p); cam.lookAt(freeCam.t); if (cam.fov !== 50) { cam.fov = 50; cam.near = 0.2; cam.updateProjectionMatrix(); } }
@@ -676,7 +704,7 @@ function frame(now: number) {
     renderer.shadowMap.needsUpdate = true;
     renderer.render(scene, cam);
     perf.calls = renderer.info.render.calls; perf.tris = renderer.info.render.triangles;
-    if (view === "fpv" && !freeCam) { mirrors.update(renderer, scene); perf.mirror.push(mirrors.lastMs); if (perf.mirror.length > 200) perf.mirror.splice(0, 100); }
+    if (cameraRig.mode === "interior" && !freeCam) { mirrors.update(renderer, scene); perf.mirror.push(mirrors.lastMs); if (perf.mirror.length > 200) perf.mirror.splice(0, 100); }
     void aiTick(now);
     const r = link?.latest ?? null;
     if (!freeCam && MAIN_VIEW_OVERLAY) drawOverlay(ovCtx, cam, r, link?.rec(r?.det_seq), simT, { autopilot: apEngaged, stale: !!link && link.age() > 300 });
@@ -707,11 +735,11 @@ if (link) {
   let alertSeen = new Set<string>(), turnSeen = "", recSeen = "";
   link.onReply = (r, rec) => {
     drawAIWindow(aiCtx, r, rec);
-    if (apEngaged && !r.can_engage) disengage("lane not recognised");
+    if (apEngaged && !r.can_engage && !r.action) disengage("lane not recognised");
     const ts = r.turn;
     if (ts && veh.turnReq && ts.direction === veh.turnReq && ["done", "rejected", "cancelled"].includes(ts.state)) {
       if (ts.state !== "done") toast(`Turn ${ts.state}: ${ts.reason}`);
-      veh.turnReq = null; veh.indicator = null; nav.endDriverTurn({ x: ego.x, z: ego.z, h: ego.h, v: ego.v }, simT);
+      veh.turnReq = null; veh.manualInd = null; veh.indicator = null; nav.endDriverTurn({ x: ego.x, z: ego.z, h: ego.h, v: ego.v }, simT);
     }
     const tk = ts ? `${ts.state}|${ts.reason}` : "";
     if (ts && tk !== turnSeen && ts.state !== "idle") logEvent(ts.state === "rejected" ? "warning" : "info", `TURN_${ts.state.toUpperCase()}`, `${ts.direction} turn ${ts.state}${ts.reason ? ": " + ts.reason : ""}`, false);
@@ -721,8 +749,9 @@ if (link) {
       `Lane recovery: ${rc!.reason || rc!.state}`, false);
     if (!rk && recSeen && apEngaged) logEvent("info", "RECOVERY_DONE", "Lane recovery complete: autopilot following the lane", false);
     recSeen = rk;
-    const now = new Set(r.alerts.filter((a) => a.level !== "info").map((a) => a.code));
-    for (const a of r.alerts) if (a.level !== "info" && !alertSeen.has(a.code)) logEvent(a.level, a.code, a.text, false);
+    const appliedAlerts = r.alerts.filter(a => apEngaged || !["AEB_ACTIVE", "REAR_AEB"].includes(a.code));
+    const now = new Set(appliedAlerts.filter((a) => a.level !== "info").map((a) => a.code));
+    for (const a of appliedAlerts) if (a.level !== "info" && !alertSeen.has(a.code)) logEvent(a.level, a.code, a.text, false);
     alertSeen = now;
     nav.backendReply(r.nav);
     evalReply(r);
@@ -741,9 +770,13 @@ if (link) {
 }
 function updateAIState() {
   const r = link?.latest ?? null, age = link ? link.age() : Infinity, stale = age > 1000;
-  const alerts = r && !stale ? [...r.alerts] : [];
+  const alerts = r && !stale ? r.alerts.filter(a => apEngaged || !["AEB_ACTIVE", "REAR_AEB"].includes(a.code)) : [];
   if (link && apEngaged && stale) alerts.unshift({ code: "AI_LINK", level: age > 3000 ? "critical" : "warning", text: apNote || "AI result stale" });
-  if (aebAssist) alerts.unshift(ego.gear === "R" ? { code: "REAR_AEB", level: "critical", text: "Rear emergency braking: obstacle behind" }
+  if (apEngaged && (apNote === KERB_WARNING || apNote.startsWith("Kerb clearance"))) alerts.unshift({ code: "KERB_BRAKE", level: apNote === KERB_WARNING ? "critical" : "warning", text: apNote });
+  if (!apEngaged && manualKerbBrake) alerts.unshift({ code: "KERB_BRAKE", level: "warning", text: "Kerb ahead: steer away or reverse when stopped" });
+  if (manualSlowdown) alerts.unshift({code: "HAZARD_SLOWDOWN", level: "warning", text: "Hazard ahead: slowing down"});
+  if (brakeMonitor.invalidScan) alerts.unshift({ code: "LIDAR_INVALID", level: "critical", text: "LiDAR unavailable: protective stop" });
+  else if (localBrake || (!apEngaged && aebAssist)) alerts.unshift(ego.gear === "R" ? { code: "REAR_AEB", level: "critical", text: "Rear emergency braking: obstacle behind" }
     : { code: "AEB_ACTIVE", level: "critical", text: "Emergency braking (AEB assist)" });
   const top = alerts.find((a) => a.level !== "info") ?? null;
   control.alert = top ? SHORT[top.code] ?? top.code : null; control.alertLevel = top ? (top.level === "critical" ? 2 : 1) : 0;
@@ -758,7 +791,7 @@ function updateAIState() {
   const cam = r ? r.objects.filter((o) => o.source !== "lidar") : [];
   hudUpdate({
     mode: control.mode(), ignition: veh.ignition, speedKmh: Math.abs(ego.v) * 3.6, setKmh, gear: ego.gear, recovery: r?.recovery ?? null,
-    headlights: veh.headlights, indicator: veh.indicator, horn: veh.horn, camera: camLabel(view), doorOpen: veh.doorOpen,
+    headlights: veh.headlights, indicator: veh.indicator, horn: veh.horn, camera: cameraRig.mode, doorOpen: veh.doorOpen,
     recording: r?.recording ?? { active: veh.recording }, controlledStop: veh.stopReq, turn: r?.turn ?? null, turnReq: veh.turnReq,
     ai: { link: link ? link.state : "off", detail: link?.state === "ready" ? `${String(link.info.model_file ?? "")} · ${String(link.info.device ?? "")}` : link?.error ?? "",
       fps: p?.fps ?? 0, inferMs: p?.inference_ms ?? null, ageMs: r?.perception_age_s != null ? Math.round(r.perception_age_s * 1000) : null,
@@ -858,7 +891,9 @@ function scenario(name: string, autopilot = true) {
   disengage("scenario"); freeCam = null; paused = false; crashed = false; msg("");
   for (const c of traffic.cars) { c.visible = true; c.parked = false; }
   peds.setAll(true);
-  Object.assign(veh, { ignition: true, turnReq: null, indicator: null, stopReq: false, manualStop: false });
+  Object.assign(veh, { ignition: true, turnReq: null, manualInd: null, indicator: null, stopReq: false, manualStop: false, emergency: false });
+  turnIndicator.reset();
+  indOut = { state: null, blinkOn: false, leftOn: false, rightOn: false };
   const hideAll = () => { for (const c of traffic.cars) c.visible = false; };
   const L = (id: string) => allLanes.find((l) => l.id === id)!;
   let lane = START, s = 40;
@@ -938,7 +973,7 @@ function scenario(name: string, autopilot = true) {
   struckBy = new Set();
   for (const [id, ps, off] of parks) placeParked(id, ps, off);        // after spawn(): it clears cars near the ego
   if (pose) { ego.reset(pose[0], pose[1], pose[2]); car.g.position.set(ego.x, 0, ego.z); car.g.rotation.y = ego.h; }
-  link?.reset(); evalRows = []; evalEvents = []; prevLane = null;
+  resetDrivingSensors(); link?.reset(); evalRows = []; evalEvents = []; prevLane = null;
   if (autopilot) { const t0 = performance.now(); const tryEngage = () => { if (link?.latest && link.age() < 300 && link.latest.can_engage) engage(); else if (performance.now() - t0 < 8000) setTimeout(tryEngage, 100); }; setTimeout(tryEngage, 400); }
   return { lane: lane.id, s };
 }
@@ -1062,7 +1097,7 @@ export function stats() {
     speedKmh: ego.v * 3.6, trafficCount: traffic.cars.length, gpuTextures: renderer.info.memory.textures,
     gpuGeometries: renderer.info.memory.geometries };
 }
-function resetTraffic() { for (const c of traffic.cars) c.visible = true; spawn(START, 40); freeCam = null; paused = false; }
+function resetTraffic() { for (const c of traffic.cars) c.visible = true; spawn(START, 40); resetDrivingSensors(); link?.reset(); freeCam = null; paused = false; }
 
 // Debug showroom (asset review only): parks one instance of each fleet model in a row and frames it with a free camera.
 let freeCam: { p: THREE.Vector3; t: THREE.Vector3 } | null = null;
@@ -1090,7 +1125,11 @@ window.__avsim = { captureFrame, stats, resetTraffic, keys, showroom, modelCount
   pedCount: () => peds.peds.filter((p) => p.active).length,
   ai: () => ({ state: link?.state ?? "off", info: link?.info ?? {}, error: link?.error ?? "", latest: link?.latest ?? null, autopilot: apEngaged, setKmh, sent: link?.sent ?? 0, recv: link?.recv ?? 0, dropped: link?.dropped ?? 0, rtt: med(link?.rtt ?? []) }),
   engage, disengage: () => disengage("driver"), setSpeed: (k: number) => { setKmh = k; }, aiPause: (on: boolean) => { aiPaused = on; },
-  freeView: (p: number[] | null, tg?: number[]) => { freeCam = p ? { p: new THREE.Vector3(p[0], p[1], p[2]), t: new THREE.Vector3(tg![0], tg![1], tg![2]) } : null; }, setView: (v: ViewMode) => { view = v; if (v === "orbit") { orbitYaw = Math.PI - 0.7; orbitPitch = 0.28; orbitDist = 6.2; orbitAuto = true; orbitSnap = true; } },
+  freeView: (p: number[] | null, tg?: number[]) => { freeCam = p ? { p: new THREE.Vector3(p[0], p[1], p[2]), t: new THREE.Vector3(tg![0], tg![1], tg![2]) } : null; },
+  setView: (v: ViewMode) => { cameraRig.setMode(v === "fpv" || v === "interior" ? "interior" : "exterior", true); },
+  cameraState: () => ({ mode: cameraRig.mode, interior: { yaw: cameraRig.interior.yaw, pitch: cameraRig.interior.pitch, fov: cameraRig.interior.fov },
+    exterior: { yaw: cameraRig.exterior.yaw, pitch: cameraRig.exterior.pitch, dist: cameraRig.exterior.dist },
+    pos: cam.position.toArray().map((n) => Math.round(n * 1000) / 1000), fov: Math.round(cam.fov * 10) / 10 }),
   time: (h?: number | null) => { if (h == null) dayNight.setAuto(); else dayNight.setManual(h, true); return { hour: dayNight.hour, mode: dayNight.mode }; },
   aerial: (on: boolean) => { world.setFar(on ? 1e5 : 470); scene.fog = on ? null : fog; },
-  teleport: (laneId: string, s: number) => { const l = lanes.find((x) => x.id === laneId); if (l) spawn(l, s); }, lanes: () => lanes.map((l) => l.id) };
+  teleport: (laneId: string, s: number) => { const l = lanes.find((x) => x.id === laneId); if (l) { spawn(l, s); resetDrivingSensors(); link?.reset(); } }, lanes: () => lanes.map((l) => l.id) };

@@ -121,7 +121,9 @@ export interface PlayerCar {
   g: THREE.Group; tilt: THREE.Group; wheel: THREE.Group; hands: THREE.Group;
   wheels: { steer: THREE.Group | null; spin: THREE.Group }[];
   setDoor: (v: number) => void;
-  head: THREE.MeshBasicMaterial; tail: THREE.MeshBasicMaterial; interior: THREE.Object3D[];
+  head: THREE.MeshBasicMaterial; tail: THREE.MeshBasicMaterial;
+  indLeft: THREE.MeshBasicMaterial; indRight: THREE.MeshBasicMaterial;
+  interior: THREE.Object3D[];
   /** canvases for the instrument cluster (drawn by cabin/cluster.ts) and centre display (640x400, drawn by cockpit.ts) */
   cluster: { canvas: HTMLCanvasElement; tex: THREE.CanvasTexture }; centre: { canvas: HTMLCanvasElement; tex: THREE.CanvasTexture };
   /** mirror glass meshes (interior rear-view, left wing, right wing on the door); cockpit.ts assigns render-target maps */
@@ -187,10 +189,16 @@ export function buildCar(paintHex = 0xf28a12): PlayerCar {
   // lights
   const head = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.35, 1.1), toneMapped: false });
   const tail = new THREE.MeshBasicMaterial({ color: col(0x8e1010), toneMapped: false });
+  const indLeft = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.18, 0.1, 0.02), toneMapped: false });
+  const indRight = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.18, 0.1, 0.02), toneMapped: false });
   [-0.6, 0.6].forEach((z) => {
     const s = new THREE.SphereGeometry(1, 18, 12);
     const a = mesh(s, head, tilt, false); a.position.set(1.98, 0.665, z); a.scale.set(0.11, 0.055, 0.17);
     const t = mesh(s, tail, tilt, false); t.position.set(-2.065, 0.85, z); t.scale.set(0.06, 0.05, 0.2);
+    const indMat = z < 0 ? indLeft : indRight; // car-body space: -z = left, +z = right
+    const sz = Math.sign(z);
+    const fi = mesh(s, indMat, tilt, false); fi.position.set(1.985, 0.60, sz * 0.60); fi.scale.set(0.105, 0.032, 0.14);
+    const ri = mesh(s, indMat, tilt, false); ri.position.set(-2.07, 0.785, sz * 0.60); ri.scale.set(0.062, 0.032, 0.15);
   });
   // generic Indian-format number plate (no branding)
   const pl = canvasTex(256, 64, (x) => {
@@ -226,5 +234,5 @@ export function buildCar(paintHex = 0xf28a12): PlayerCar {
   am.rotation.x = -Math.PI / 2; am.position.y = 0.03; g.add(am);
   setDoor(0);
   g.traverse((o) => { if ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).material === glass) o.renderOrder = 3; });
-  return { g, tilt, wheel: cab.wheel, hands: cab.hands, wheels, setDoor, head, tail, interior, cluster: cab.cluster, centre: cab.centre, mirrors: { rear, left, right } };
+  return { g, tilt, wheel: cab.wheel, hands: cab.hands, wheels, setDoor, head, tail, indLeft, indRight, interior, cluster: cab.cluster, centre: cab.centre, mirrors: { rear, left, right } };
 }

@@ -222,10 +222,22 @@ class SceneFusion:
         inside, edge = abs(lat) <= corridor, None
         if c.measured_edge and surface is not None:
             ahead = surface[surface[:, 0] > 0]
-            e = points_lateral(path_ego, ahead) if len(ahead) else np.array([lat])
-            # nearest edge to the path centre; 0 if the object reaches across it
-            edge = 0.0 if e.min() < 0 < e.max() else float(np.abs(e).min())
-            inside = edge <= c.ego_half_width + c.corridor_margin
+            if len(ahead):
+                stations, e = points_lateral(path_ego, ahead, extend=False, return_station=True)
+                valid = stations > 0.
+                edge = float(np.abs(e[valid]).min()) if valid.any() else 1e3
+                hits_path = valid & (np.abs(e) <= c.ego_half_width + c.corridor_margin)
+                inside = bool(hits_path.any())
+                if inside:
+                    # Use the actual path-occupying surface, not the nearer
+                    # corner of a vehicle that is mostly in the adjacent lane.
+                    k = np.where(hits_path)[0][np.argmin(stations[hits_path])]
+                    s = float(stations[k])
+                    obj["path_s"] = round(s, 2)
+                    obj["range_m"] = round(float(np.linalg.norm(ahead[k])), 2)
+                    rng = obj["range_m"]
+            else:
+                edge, inside = 1e3, False
             if key is not None:
                 toward_edge, edge_hits = self._edge_motion(key, edge, t)
         if s > 0 and inside and x > 0:

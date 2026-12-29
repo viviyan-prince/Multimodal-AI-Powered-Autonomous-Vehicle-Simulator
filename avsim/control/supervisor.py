@@ -40,6 +40,7 @@ class SupervisorParams:
     hold_s: float = 0.6
     pedestrian_min_frames: int = 3
     manual_aeb_assist: bool = True
+    path_only_alerts: bool = False
 
 
 class SafetySupervisor:
@@ -68,7 +69,7 @@ class SafetySupervisor:
                 continue
             ttc = o.get("ttc_s")
             if (ttc is not None and ttc < p.fcw_ttc_s) or (
-                    o["range_m"] <= _stop_d(o.get("closing_mps"), stopping_distance_m) and speed_kmh > 3):
+                    o["range_m"] <= (stopping_distance_m if p.path_only_alerts else _stop_d(o.get("closing_mps"), stopping_distance_m)) and speed_kmh > 3):
                 raw["COLLISION_RISK"] = {"level": "critical", "object": o["id"], "range_m": o["range_m"],
                                          "ttc_s": ttc, "text": f"Collision risk {o['range_m']:.0f} m"
                                          + (f" · TTC {ttc:.1f} s" if ttc else "")}
@@ -85,8 +86,7 @@ class SafetySupervisor:
             seen.add(key)
             self._ped_frames[key] = self._ped_frames.get(key, 0) + 1
             near = o["range_m"] is not None and o["range_m"] < p.pedestrian_m and o["x"] > 0
-            relevant = o["zone"] in (IN_PATH, EGO_LANE, ADJ_L, ADJ_R) or (o["path_lateral"] is not None
-                                                                          and abs(o["path_lateral"]) < 5)
+            relevant = (o["zone"] == IN_PATH if p.path_only_alerts else o["zone"] in (IN_PATH, EGO_LANE, ADJ_L, ADJ_R) or (o["path_lateral"] is not None and abs(o["path_lateral"]) < 5)) and not o.get("unconfirmed")
             if self._ped_frames[key] >= p.pedestrian_min_frames and near and relevant:
                 raw["PEDESTRIAN"] = {"level": "warning", "object": key, "range_m": o["range_m"],
                                      "text": f"Pedestrian ahead {o['range_m']:.0f} m"}
@@ -131,7 +131,7 @@ class SafetySupervisor:
                 self._active[code] = {**a, "code": code, "since": self._active.get(code, {}).get("since", t),
                                       "last": t}
         for code in list(self._active):
-            if code not in raw and t - self._active[code]["last"] > p.hold_s:
+            if code not in raw and (code == "AEB_ACTIVE" or t - self._active[code]["last"] > p.hold_s):
                 del self._active[code]
         return sorted(self._active.values(), key=lambda a: (LEVEL_ORDER[a["level"]], a["code"]))
 

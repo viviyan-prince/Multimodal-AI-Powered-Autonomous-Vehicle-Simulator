@@ -72,7 +72,7 @@ def run_diag_scenario(spec: ss.ScenarioSpec, graph: ss.CityGraph, tmp_dir: Path,
     ego_h = float(s_ln.heading_theta_at(spec.start_s))
     ego_v = 0.0
     ego_steer = 0.0
-    prev_a = 0.0
+    prev_a = acc = steer_cmd = tb_cmd = 0.0
     gear = "D"
 
     dest_ln = graph.lanes[spec.dest_lane]
@@ -138,7 +138,7 @@ def run_diag_scenario(spec: ss.ScenarioSpec, graph: ss.CityGraph, tmp_dir: Path,
                 "pose": {"x": round(ego_x, 4), "z": round(-ego_y, 4), "h": round(ego_h, 5),
                          "v": round(ego_v, 4), "steer": round(ego_steer, 5)},
                 "vehicle": {"gear": gear},
-                "driver": {"steer_cmd": round(ego_steer, 4), "tb_cmd": 0.0,
+                "driver": {"steer_cmd": steer_cmd, "tb_cmd": tb_cmd,
                            "indicator_left": False, "indicator_right": False},
                 "cmd": {"route": spec.route},
                 "lidar": np.round(lidar_norm, 4).tolist(),
@@ -152,21 +152,10 @@ def run_diag_scenario(spec: ss.ScenarioSpec, graph: ss.CityGraph, tmp_dir: Path,
             last_dbg, last_nav, last_sig, last_lane = dbg, nav_rep, sig_rep, lane_rep
 
             v_old = ego_v
-            gear = act.get("gear", "D")
-            tgt_steer = float(np.clip(act.get("steer", 0.0), -ss.EGO_MAX_STEER_RAD, ss.EGO_MAX_STEER_RAD))
-            d_steer = np.clip(tgt_steer - ego_steer, -ss.EGO_STEER_RATE * ss.DT, ss.EGO_STEER_RATE * ss.DT)
-            ego_steer = float(np.clip(ego_steer + d_steer, -ss.EGO_MAX_STEER_RAD, ss.EGO_MAX_STEER_RAD))
-            tb_cmd = float(np.clip(act.get("throttleBrake", 0.0), -1.0, 1.0))
-            if gear == "R":
-                accel = -tb_cmd * ss.EGO_DRIVE_ACCEL if tb_cmd >= 0 else -tb_cmd * ss.EGO_BRAKE_DECEL
-                ego_v = float(np.clip(ego_v + accel * ss.DT, -3.5, 0.0))
-            else:
-                accel = (tb_cmd * ss.EGO_DRIVE_ACCEL - 0.12 - 0.002 * ego_v * abs(ego_v)) if tb_cmd >= 0 else tb_cmd * ss.EGO_BRAKE_DECEL
-                ego_v = max(0.0, float(ego_v + accel * ss.DT))
-            v_mid = 0.5 * (v_old + ego_v)
-            ego_h = _wrap(ego_h + (v_mid * math.tan(ego_steer) / ss.EGO_WHEELBASE) * ss.DT)
-            ego_x += v_mid * math.cos(ego_h) * ss.DT
-            ego_y += v_mid * math.sin(ego_h) * ss.DT
+            steer_cmd = float(np.clip(act.get("steer", 0.0), -1, 1))
+            tb_cmd = float(np.clip(act.get("throttleBrake", 0.0), -1, 1))
+            ego_x, ego_y, ego_h, ego_v, ego_steer, acc, gear = ss.advance_ego(
+                ego_x, ego_y, ego_h, ego_v, ego_steer, acc, gear, act.get("gear", "D"), steer_cmd, tb_cmd)
 
             a_inst = (ego_v - v_old) / ss.DT
             jerk = abs((a_inst - prev_a) / ss.DT) if seq > 2 else 0.0

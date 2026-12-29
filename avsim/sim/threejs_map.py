@@ -96,6 +96,7 @@ class ThreeMap:
         st = [ln for seg in self.segments.values() for ln in seg.lanes if isinstance(ln, StraightLane)]
         self._st = (np.array([ln.start for ln in st]), np.array([ln.dir for ln in st]),
                     np.array([ln.length for ln in st]), np.array([ln.width for ln in st]))
+        self._roundabouts = [j for j in data.get("junctions", []) if j.get("type") == "roundabout" and j.get("ring")]
         self._arcs = [ln for seg in self.segments.values() for ln in seg.lanes if isinstance(ln, CircularLane)]
 
     def on_road(self, pts: np.ndarray, margin: float = 0.6) -> np.ndarray:
@@ -113,6 +114,17 @@ class ThreeMap:
             mid = ln.phi0 + ln.direction * ln.angle / 2
             dphi = np.abs((ang - mid + np.pi) % (2 * np.pi) - np.pi)
             ok |= (np.abs(r - ln.radius) <= ln.width / 2 + margin) & (dphi <= ln.angle / 2 + 0.02)
+        # The browser splits straight lanes 25 m before the ring. Its road
+        # surface still includes the approach strips and the circulating annulus.
+        for j in self._roundabouts:
+            delta = pts - np.asarray(j["centre"])
+            r = np.linalg.norm(delta, axis=1)
+            ring = j["ring"]
+            near = r <= 27.0 + margin
+            hx, hy = j["half"]
+            strips = (np.abs(delta[:, 0]) <= hx + margin) | (np.abs(delta[:, 1]) <= hy + margin)
+            ok |= near & (strips | (r <= ring["radius"] + ring["width"] / 2 + ring.get("outer_apron", .6) + margin))
+            ok &= r >= ring["island"] - margin
         return ok
 
     def locate(self, pos, heading: float, prefer=None, max_heading_err: float = 1.2):

@@ -8,6 +8,7 @@ area_ratio); new fields: category, frame-level timing, configurable device.
 from __future__ import annotations
 
 import time
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -38,13 +39,25 @@ class PerceptionStats:
             del self.latencies_ms[:150]
 
 
+def auto_device():
+    """Avoid starting YOLO on a detected GPU without compatible torch kernels."""
+    if not torch.cuda.is_available():
+        return "cpu"
+    major, minor = torch.cuda.get_device_capability(0)
+    arches = torch.cuda.get_arch_list()
+    if arches and not any(f"sm_{major}{m}" in arches for m in range(minor + 1)):
+        warnings.warn(f"No native PyTorch kernels for sm_{major}{minor}. Using CPU for perception.")
+        return "cpu"
+    return 0
+
+
 class OptimizedPerception:
 
     def __init__(self, model_path, device: str | int | None = None, imgsz: int | None = None,
                  conf: float = 0.25, tracker: str = "bytetrack.yaml"):
         self.model = YOLO(str(model_path))
         if device is None or device == "auto":
-            device = 0 if torch.cuda.is_available() else "cpu"
+            device = auto_device()
         if device == "cuda":
             device = 0
         self.device = device

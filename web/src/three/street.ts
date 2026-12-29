@@ -296,7 +296,7 @@ export function buildWorld(scene: THREE.Scene): World {
   function drawRoundabout(j: Junction) {
     const b = T.at(j.x, j.z), bd = T.at(j.x, j.z, true), r0 = RB.ring - RB.width / 2, r1 = RB.ring + RB.width / 2;
     grid.markDisk(j.x, j.z, r1 + 6);
-    ringXZ(b, "asphalt", 0xdadada, j.x, j.z, r0 - 0.3, r1 + 0.6, 0, Math.PI * 2, 0.002, 9, 72);
+    ringXZ(b, "asphalt", 0xdadada, j.x, j.z, r0 - 0.3, r1 + RB.outerApron, 0, Math.PI * 2, 0.002, 9, 72);
     ringXZ(b, "mark", W_, j.x, j.z, r0 + 0.25, r0 + 0.4, 0, Math.PI * 2, MK + 0.001, MUV, 72);
     for (let k = 0; k < 40; k++) { const t0 = (k / 40) * Math.PI * 2; ringXZ(b, "mark", W_, j.x, j.z, RB.ring - 0.06, RB.ring + 0.06, t0, t0 + 0.07, MK + 0.001, MUV, 3); }
     // island: kerb wall, grass, fountain / pillar, trees
@@ -313,10 +313,10 @@ export function buildWorld(scene: THREE.Scene): World {
       b.add("plaster", CYL, 0xe8e2d4, j.x, 6, j.z, 0, 0, 0, 0.7, 8, 0.7);
       for (let k = 0; k < 5; k++) { const a = (k / 5) * 6.28 + 0.3; tree(b, j.x + Math.cos(a) * 7.5, j.z + Math.sin(a) * 7.5, { pit: false, scale: 0.9 }); }
     }
-    colliders.push({ cx: j.x, cz: j.z, hx: RB.island * 0.8, hz: RB.island * 0.8, h: 1.2 });
+    // Island collision strips are built with the static lane network.
     // outer footpath sectors between the arms
     const arms: [boolean, number][] = [[j.arms.E, 0], [j.arms.N, Math.PI / 2], [j.arms.W, Math.PI], [j.arms.S, -Math.PI / 2]];
-    const fr0 = r1 + 0.6, fr1 = fr0 + 3;
+    const fr0 = r1 + RB.outerApron, fr1 = fr0 + 3;
     for (let k = 0; k < 4; k++) {
       const a0 = arms[k][1], a1 = a0 + Math.PI / 2;
       const hw = (rd: RoadDef) => Math.asin(Math.min(0.95, (halfWidth(rd) + rd.walk) / fr0));

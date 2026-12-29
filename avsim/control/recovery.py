@@ -311,6 +311,7 @@ class RecoveryPlanner:
             return
         # reverse arc then merge, else a single K-turn step that best improves the lane heuristic
         best, step_best = None, None
+        escape_arcs = []
         h0 = self._heuristic(x, y, h)
         for direction in (-1, 1):
             for frac in (-1.0, -0.6, 0.0, 0.6, 1.0):
@@ -327,6 +328,7 @@ class RecoveryPlanner:
                             if best is None or cost < best[0]:
                                 best = (cost, arc, mm)
                     hv = self._heuristic(ex, ey, eh) + 0.05 * length + (0.3 if direction < 0 else 0.0)
+                    escape_arcs.append((hv, direction, arc))
                     if step_best is None or hv < step_best[0]:
                         step_best = (hv, direction, arc)
         if best is not None:
@@ -348,6 +350,34 @@ class RecoveryPlanner:
             return
         if self._back_into_junction(x, y, h, goals, pts, objects, v, prev_lane, now):
             return
+        # A greedy K-turn can be trapped against the kerb even when a short
+        # clearance manoeuvre followed by a turn opens a safe path. Search a
+        # bounded second layer; only execute the first arc, then re-evaluate.
+        two_step = None
+        if self.k_steps < 14:
+            for _, direction, arc in sorted(escape_arcs, key=lambda q: q[0])[:10]:
+                ex, ey, eh = arc[-1]
+                first_length = _arclen(arc)[-1]
+                for next_dir in (-1, 1):
+                    for frac in (-1., -.6, 0., .6, 1.):
+                        for length in (2., 4.):
+                            follow = arc_poses(ex, ey, eh, next_dir, frac * self.kmax * .9, length)
+                            fx, fy, fh = follow[-1]
+                            cost = self._heuristic(fx, fy, fh) + .04 * (length + first_length)
+                            if cost >= h0 - .1 or (two_step is not None and cost >= two_step[0]):
+                                continue
+                            if not self._static_ok(follow, pts, .3, next_dir):
+                                continue
+                            two_step = (cost, direction, arc)
+            if two_step is not None:
+                _, direction, arc = two_step
+                who = self._traffic_conflict(arc, objects, (x, y), h, v, V_REV if direction < 0 else V_FWD, tail=1.5)
+                if who:
+                    self.state, self.reason, self.plan, self.t_wait = "waiting", f"waiting for {who} to pass", [], now
+                    return
+                self.k_steps += 1
+                self._set_plan([(direction, arc)], None, "clearance manoeuvre before lane merge")
+                return
         self._fail("no safe recovery path (blocked by obstacles or kerbs)", now)
 
     def _set_plan(self, segments, lane, why):

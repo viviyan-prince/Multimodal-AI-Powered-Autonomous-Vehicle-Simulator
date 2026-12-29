@@ -15,7 +15,7 @@ export interface AIObject { id: string; source: string; category: string; class:
 export interface AIAlert { code: string; level: "critical" | "warning" | "info"; text: string }
 export interface AIReply {
   type: "ai"; seq: number; det_seq: number | null; perception_age_s: number | null; raw: { class: string; confidence: number; track_id: number | null; bbox: number[] }[];
-  lane_ok: boolean; can_engage: boolean; action: { steer: number; throttleBrake: number; gear?: "P" | "R" | "N" | "D" } | null; manual_aeb: boolean;
+  lane_ok: boolean; can_engage: boolean; action: { steer: number; throttleBrake: number; gear?: "P" | "R" | "N" | "D" } | null; manual_aeb: boolean; manual_crossing?: boolean; manual_crossing_gap_m?: number | null;
   recovery?: { active: boolean; state: string; reason: string; target_lane?: string | null };
   rear?: { clear_m: number | null; brake: boolean; warn: boolean };
   objects: AIObject[]; lead_id: string | null; alerts: AIAlert[]; decision: Record<string, unknown> | null;
@@ -27,7 +27,7 @@ export interface AIReply {
   perception: { fps: number; inference_ms: number | null; end_to_end_ms: number | null; device: string | null } | null;
   timing_ms: Record<string, number>;
 }
-interface FrameRec { seq: number; t: number; pose: Pose; camWorld: THREE.Matrix4; bitmap: ImageBitmap | null; sentWall: number }
+interface FrameRec { seq: number; t: number; pose: Pose; camWorld: THREE.Matrix4; bitmap: ImageBitmap | null; sentWall: number; capturedWall: number }
 
 const ROAD = new Set(["car", "truck", "bus", "train", "motorcycle", "bicycle", "person", "traffic light", "stop sign"]);
 const TAN_H = Math.tan((AI_HFOV / 2) * Math.PI / 180), TAN_V = Math.tan((AI_VFOV / 2) * Math.PI / 180), CAM_FWD = 0.45;
@@ -39,6 +39,7 @@ export class AILink {
   state: "off" | "connecting" | "loading" | "ready" | "error" | "closed" = "off";
   info: Record<string, unknown> = {};
   error = "";
+  generation = 0;
   latest: AIReply | null = null; latestWall = 0;
   private recs = new Map<number, FrameRec>();
   private inflight: number | null = null; private inflightWall = 0;
@@ -50,41 +51,57 @@ export class AILink {
 
   connect() {
     this.state = "connecting";
+    this.error = "";
     const ws = new WebSocket(this.url); this.ws = ws; ws.binaryType = "arraybuffer";
     ws.onopen = () => ws.send(JSON.stringify({ type: "hello", ...this.hello() }));
     ws.onmessage = (ev) => {
       const m = JSON.parse(ev.data as string);
-      if (m.type === "status") { this.state = m.state === "ready" ? "ready" : m.state === "error" ? "error" : "loading"; this.info = m; if (m.state === "error") this.error = m.text; return; }
+      if (m.type === "status") { this.state = m.state === "ready" ? "ready" : m.state === "error" ? "error" : "loading"; this.info = m; if (m.state === "error") this.error = m.text; else if (m.state === "ready") this.error = ""; return; }
       if (m.type === "error") { this.error = m.text; this.inflight = null; return; }
       if (m.type !== "ai") { this.onMessage?.(m); return; }
       const r = m as AIReply, rec = this.recs.get(r.seq);
-      if (rec) { this.rtt.push(performance.now() - rec.sentWall); if (this.rtt.length > 100) this.rtt.splice(0, 50); }
-      this.inflight = null; this.latest = r; this.latestWall = performance.now(); this.recv++;
+      if (!rec || (this.latest && r.seq <= this.latest.seq)) return; // discarded by reset or superseded
+      this.rtt.push(performance.now() - rec.sentWall);
+      if (this.rtt.length > 100) this.rtt.splice(0, 50);
+      if (this.inflight === r.seq) this.inflight = null;
+      this.error = ""; this.latest = r; this.latestWall = rec.capturedWall; this.recv++;
       this.onReply?.(r, this.recs.get(r.det_seq ?? -1));
     };
-    ws.onclose = () => { if (this.state !== "error") this.state = "closed"; this.ws = null; setTimeout(() => this.connect(), 3000); };
+    ws.onclose = () => { if (this.state !== "error") this.state = "closed"; this.ws = null; this.reset(); setTimeout(() => this.connect(), 3000); };
     ws.onerror = () => { this.error = "AI backend not reachable"; };
   }
 
   get ready() { return this.state === "ready" && !!this.ws && this.ws.readyState === 1; }
-  /** age of the newest reply (ms of wall time) */
+  /** age since sensor capture, including encoding and round trip (ms) */
   age() { return this.latestWall ? performance.now() - this.latestWall : Infinity; }
 
   /** send one sensor packet; at most one in flight (the backend processes frames in order, newest wins) */
-  send(meta: Record<string, unknown> & { seq: number; t: number; pose: Pose }, jpeg: ArrayBuffer, camWorld: THREE.Matrix4, bitmap: ImageBitmap | null) {
+  send(meta: Record<string, unknown> & { seq: number; t: number; pose: Pose }, jpeg: ArrayBuffer, camWorld: THREE.Matrix4, bitmap: ImageBitmap | null, capturedWall = performance.now()) {
     if (!this.ready) { bitmap?.close(); return false; }
-    if (this.inflight !== null && performance.now() - this.inflightWall < 400) { this.dropped++; bitmap?.close(); return false; }
+    if (this.inflight !== null) {
+      this.dropped++; bitmap?.close();
+      // Do not queue additional stale frames behind a slow inference.
+      // Reconnect on a genuinely wedged packet instead of building a backlog.
+      if (performance.now() - this.inflightWall > 5000) this.ws?.close();
+      return false;
+    }
     const js = new TextEncoder().encode(JSON.stringify(meta));
     const buf = new Uint8Array(4 + js.length + jpeg.byteLength);
     new DataView(buf.buffer).setUint32(0, js.length, true); buf.set(js, 4); buf.set(new Uint8Array(jpeg), 4 + js.length);
     this.ws!.send(buf);
     this.inflight = meta.seq; this.inflightWall = performance.now(); this.sent++;
-    this.recs.set(meta.seq, { seq: meta.seq, t: meta.t, pose: { ...meta.pose }, camWorld: camWorld.clone(), bitmap, sentWall: performance.now() });
+    this.recs.set(meta.seq, { seq: meta.seq, t: meta.t, pose: { ...meta.pose }, camWorld: camWorld.clone(), bitmap, capturedWall, sentWall: this.inflightWall });
     for (const k of [...this.recs.keys()]) if (k < meta.seq - 8) { this.recs.get(k)!.bitmap?.close(); this.recs.delete(k); }
     return true;
   }
   sendText(obj: Record<string, unknown>) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(obj)); }
-  reset() { if (this.ready) this.ws!.send(JSON.stringify({ type: "reset" })); this.latest = null; this.latestWall = 0; }
+  reset() {
+    this.generation++;
+    if (this.ready) this.ws!.send(JSON.stringify({ type: "reset" }));
+    for (const rec of this.recs.values()) rec.bitmap?.close();
+    this.recs.clear();
+    this.inflight = null; this.latest = null; this.latestWall = 0;
+  }
   rec(seq: number | null | undefined) { return seq == null ? undefined : this.recs.get(seq); }
 }
 
@@ -102,7 +119,7 @@ export function drawAIWindow(ctx: CanvasRenderingContext2D, r: AIReply, rec: Fra
     ctx.fillStyle = road ? "rgba(6,30,38,.82)" : "rgba(30,30,30,.6)"; ctx.fillRect(x1, y1 - 21, w, 21);
     ctx.fillStyle = col; ctx.fillText(label, x1 + 4, y1 - 2);
   }
-  for (const hd of r.signal?.heads ?? []) {               // boxes the signal planner used + classified state
+  for (const hd of (r.seq === r.det_seq ? r.signal?.heads ?? [] : [])) {               // boxes the signal planner used + classified state
     const [x1, y1, x2, y2] = hd.bbox; ctx.strokeStyle = SIG_COL[hd.state] ?? "#fff"; ctx.lineWidth = 4;
     ctx.strokeRect(x1 - 4, y1 - 4, x2 - x1 + 8, y2 - y1 + 8);
   }

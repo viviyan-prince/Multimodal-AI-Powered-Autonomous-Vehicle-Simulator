@@ -418,6 +418,11 @@ class _StubPerception:
     def status(self, seq: int = 0) -> dict:
         return {"alive": True, "fps": 20.0, "inference_ms": 0.5, "frame_id": seq}
 
+    def reset_tracker(self) -> None:
+        self.pending.clear()
+        self.last_out = None
+        self.next_dets = []
+
     def close(self) -> None:
         pass
 
@@ -955,6 +960,35 @@ def generate_scenarios(graph: CityGraph, n_runs: int = 220, seed_offset: int = 0
     return specs
 
 
+def advance_ego(x, y, h, v, steer, acc, gear, requested, steer_cmd, tb):
+    """Three 60 Hz browser physics steps per sensor packet. Assumes no gearbox torque cut."""
+    dt = DT / 3
+    target = steer_cmd * EGO_MAX_STEER_RAD
+    rate = EGO_STEER_RATE * dt
+    for _ in range(3):
+        if requested != gear and abs(v) <= 0.3:
+            gear, v, acc = requested, 0.0, 0.0
+        steer += max(-rate, min(rate, (target - steer) * dt * 9))
+        speed = abs(v)
+        drive = 0.0
+        if tb > 0 and gear == "D":
+            drive = tb * min(EGO_DRIVE_ACCEL, 160 / max(speed, 1)) * max(0, 1 - speed / 76)
+        elif tb > 0 and gear == "R":
+            drive = -tb * 2.2 * max(0, 1 - speed / 3.6)
+        brake = EGO_BRAKE_DECEL * (-tb if tb < 0 else float(gear == "P"))
+        force = drive - ((v > 0) - (v < 0)) * (brake + 0.12 + 0.00045 * v * v)
+        if speed <= 0.05 and drive == 0:
+            force = v = 0.0
+        acc += (force - acc) * dt * 10
+        v = min(0.0, v + acc * dt) if gear == "R" else max(0.0, v + acc * dt)
+        limit = 8.3 / max(v * v, 1e-3)
+        curvature = max(-limit, min(limit, math.tan(steer) / EGO_WHEELBASE))
+        h = _wrap(h + v * curvature * dt)
+        x += v * math.cos(h) * dt
+        y += v * math.sin(h) * dt
+    return x, y, h, v, steer, acc, gear
+
+
 def run_scenario(spec: ScenarioSpec, graph: CityGraph, tmp_dir: Path,
                  max_sim_s: float | None = None) -> dict:
     """Execute one closed-loop run through the real ThreeJsAISession pipeline."""
@@ -969,7 +1003,7 @@ def run_scenario(spec: ScenarioSpec, graph: CityGraph, tmp_dir: Path,
     ego_h = float(s_ln.heading_theta_at(spec.start_s))
     ego_v = 0.0
     ego_steer = 0.0
-    prev_a = 0.0
+    prev_a = acc = steer_cmd = tb_cmd = 0.0
     gear = "D"
 
     dest_ln = graph.lanes[spec.dest_lane]
@@ -1009,7 +1043,7 @@ def run_scenario(spec: ScenarioSpec, graph: CityGraph, tmp_dir: Path,
     max_stuck_unjustified_s = 0.0
     collision = False
     ego_caused_collision = False
-    collision_detail = None
+    collision_detail = collision_pose = None
     arrived = False
     max_route_prog = 0.0
 
@@ -1036,7 +1070,7 @@ def run_scenario(spec: ScenarioSpec, graph: CityGraph, tmp_dir: Path,
                 "pose": {"x": round(ego_x, 4), "z": round(-ego_y, 4), "h": round(ego_h, 5),
                          "v": round(ego_v, 4), "steer": round(ego_steer, 5)},
                 "vehicle": {"gear": gear},
-                "driver": {"steer_cmd": round(ego_steer, 4), "tb_cmd": 0.0,
+                "driver": {"steer_cmd": steer_cmd, "tb_cmd": tb_cmd,
                            "indicator_left": False, "indicator_right": False},
                 "cmd": {"route": spec.route},
                 "lidar": np.round(lidar_norm, 4).tolist(),
@@ -1056,26 +1090,10 @@ def run_scenario(spec: ScenarioSpec, graph: CityGraph, tmp_dir: Path,
 
             # Dynamics step matching web/src/three/dynamics.ts
             v_old = ego_v
-            gear = act.get("gear", "D")
-            tgt_steer = float(np.clip(act.get("steer", 0.0), -EGO_MAX_STEER_RAD, EGO_MAX_STEER_RAD))
-            d_steer = np.clip(tgt_steer - ego_steer, -EGO_STEER_RATE * DT, EGO_STEER_RATE * DT)
-            ego_steer = float(np.clip(ego_steer + d_steer, -EGO_MAX_STEER_RAD, EGO_MAX_STEER_RAD))
-
-            tb_cmd = float(np.clip(act.get("throttleBrake", 0.0), -1.0, 1.0))
-            if gear == "R":
-                accel = -tb_cmd * EGO_DRIVE_ACCEL if tb_cmd >= 0 else -tb_cmd * EGO_BRAKE_DECEL
-                ego_v = float(np.clip(ego_v + accel * DT, -3.5, 0.0))
-            else:
-                if tb_cmd >= 0:
-                    accel = tb_cmd * EGO_DRIVE_ACCEL - 0.12 - 0.002 * ego_v * abs(ego_v)
-                else:
-                    accel = tb_cmd * EGO_BRAKE_DECEL
-                ego_v = max(0.0, float(ego_v + accel * DT))
-
-            v_mid = 0.5 * (v_old + ego_v)
-            ego_h = _wrap(ego_h + (v_mid * math.tan(ego_steer) / EGO_WHEELBASE) * DT)
-            ego_x += v_mid * math.cos(ego_h) * DT
-            ego_y += v_mid * math.sin(ego_h) * DT
+            steer_cmd = float(np.clip(act.get("steer", 0.0), -1, 1))
+            tb_cmd = float(np.clip(act.get("throttleBrake", 0.0), -1, 1))
+            ego_x, ego_y, ego_h, ego_v, ego_steer, acc, gear = advance_ego(
+                ego_x, ego_y, ego_h, ego_v, ego_steer, acc, gear, act.get("gear", "D"), steer_cmd, tb_cmd)
 
             # Kinematics metrics (skip transient tick 1)
             a_inst = (ego_v - v_old) / DT
@@ -1181,6 +1199,13 @@ def run_scenario(spec: ScenarioSpec, graph: CityGraph, tmp_dir: Path,
             if hit_actor is not None:
                 collision = True
                 ego_caused_collision = abs(ego_v) > 0.25 or hit_actor.kind in ("parked", "pedestrian", "wall")
+                dx, dy = hit_actor.x - ego_x, hit_actor.y - ego_y
+                collision_pose = {
+                    "ego_speed_mps": round(ego_v, 3),
+                    "actor_forward_m": round(dx * math.cos(ego_h) + dy * math.sin(ego_h), 3),
+                    "actor_left_m": round(dy * math.cos(ego_h) - dx * math.sin(ego_h), 3),
+                    "state": dbg.get("state"),
+                }
                 collision_detail = f"{hit_actor.kind}:{hit_actor.cls_name} at t={t:.2f}s"
                 events.append({"kind": "collision", "t": round(t, 2), "detail": collision_detail})
                 break
@@ -1241,6 +1266,7 @@ def run_scenario(spec: ScenarioSpec, graph: CityGraph, tmp_dir: Path,
         "collision": collision,
         "ego_caused_collision": ego_caused_collision,
         "collision_detail": collision_detail,
+        "collision_pose": collision_pose,
         "false_aeb_episodes": false_aeb_episodes,
         "false_aeb_ticks": false_aeb_ticks,
         "missed_aeb_episodes": missed_aeb_episodes,

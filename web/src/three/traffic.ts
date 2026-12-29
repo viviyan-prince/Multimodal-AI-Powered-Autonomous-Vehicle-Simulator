@@ -8,7 +8,25 @@ import * as THREE from "three";
 import { allLanes, lanes, laneHeading, laneLocal, lanePoint, signalState, approaches, connectorsFrom, connectorPoint,
   RB, type Lane, type Connector, type Junction, type Approach } from "./street";
 import { rnd } from "./kit";
+import { obbOverlap } from "./dynamics";
 import type { FleetModel, GlbFleet } from "./fleet";
+
+/** NPC collision prediction uses its entire body along its own junction path.
+ *  This is traffic simulation logic, not a ground-truth input to autopilot. */
+export function junctionEgoGap(c: {x: number; z: number; v: number; L: number; W: number},
+    ego: {x: number; z: number; h: number; v: number; L: number; W: number},
+    path: (d: number) => {x: number; z: number; h: number}, length: number): number {
+  const horizon = Math.min(length, Math.max(15, c.v * 1.1 + c.v * c.v / 10 + 3));
+  if (Math.hypot(c.x - ego.x, c.z - ego.z) > horizon + 4 + Math.abs(ego.v) * 2) return Infinity;
+  for (let d = .5; d <= horizon; d += .5) {
+    const pt = path(d);
+    const t = Math.min(2, d / Math.max(2, c.v));
+    const hit = (x: number, z: number) => obbOverlap(pt.x, pt.z, pt.h, c.L / 2 + .25, c.W / 2 + .12,
+      x, z, ego.h, ego.L / 2, ego.W / 2);
+    if (hit(ego.x, ego.z) || hit(ego.x + ego.v * Math.cos(ego.h) * t, ego.z - ego.v * Math.sin(ego.h) * t)) return d;
+  }
+  return Infinity;
+}
 
 export interface Car {
   id: number; type: string; model: FleetModel; lane: Lane; s: number; v: number; v0: number; L: number; W: number;
@@ -152,10 +170,12 @@ export class Traffic {
         const cn = c.conn, list = byConn.get(cn)!, k = list.indexOf(c);
         if (k + 1 < list.length) { const o = list[k + 1]; lead(o.u - c.u - (o.L + c.L) / 2, o.v); }
         const o = firstAfter(cn.to, cn.sTo); if (o) lead(cn.length - c.u + o.s - cn.sTo - (o.L + c.L) / 2, o.v);
-        // anything physically ahead on the path (other paths crossing, the player, pedestrians)
+        // Check the full body against the player's present and projected pose.
+        const egoGap = junctionEgoGap(c, ego, d => connectorPoint(cn, c.u + d), cn.length - c.u);
+        if (Number.isFinite(egoGap)) lead(egoGap, 0);
+        // Other paths crossing and pedestrians.
         for (let d = 3; d <= 15; d += 3) {
           const pt = connectorPoint(cn, Math.min(cn.length, c.u + d));
-          if (Math.hypot(pt.x - ego.x, pt.z - ego.z) < 2.6) { lead(d - c.L / 2 - 1.5, 0); break; }
           if (peds.some((p) => Math.hypot(p.x - pt.x, p.z - pt.z) < 1.8)) { hold(d - c.L / 2 - 1.5); break; }
           if (d <= 9 && visible.some((q) => q !== c && q.conn !== cn && Math.hypot(q.x - pt.x, q.z - pt.z) < 2.0 && this.ahead(c, q))) { lead(d - c.L / 2 - 1.2, 0); break; }
         }
@@ -179,7 +199,7 @@ export class Traffic {
           sMin = Math.min(sMin, q.s); sMax = Math.max(sMax, q.s); oMin = Math.min(oMin, q.offLeft); oMax = Math.max(oMax, q.offLeft);
         }
         if (oMax > c.offLeft - c.W / 2 - 0.45 && oMin < c.offLeft + c.W / 2 + 0.45 && sMax > c.s && sMin - c.s < 80) {
-          const egoAlong = Math.max(0, ego.v * Math.cos(ego.h - laneHeading(lane, Math.min(Math.max(c.s, 0), lane.length))));
+          const egoAlong = ego.v * Math.cos(ego.h - laneHeading(lane, Math.min(Math.max(c.s, 0), lane.length)));
           const ge = sMin - c.s - c.L / 2; if (ge > -c.L) lead(ge, egoAlong);
         }
         for (const p of peds) {
@@ -190,8 +210,18 @@ export class Traffic {
           // the player's car inside the junction box ahead (e.g. turning across this lane): wait at the line
           const j = ap.jn, d = ap.s - (c.s + c.L / 2);
           const egoIn = Math.abs(ego.x - j.x) < j.hx + 2 && Math.abs(ego.z - j.z) < j.hz + 2;
-          if (egoIn && d > 1 && d < 45 && (c.v * c.v) / (2 * 6) < d + 2) hold(d);
-          this.control(c, ap, plan?.conn ?? null, t, dt, hold, visible, byLane, byConn);
+          if (j.type !== "roundabout" && egoIn && d > 1 && d < 45 && (c.v * c.v) / (2 * 6) < d + 2) hold(d);
+          const cn = plan?.conn;
+          if (cn && cn.sFrom - c.s < 30) {
+            const entry = Math.max(0, cn.sFrom - c.s);
+            const g = junctionEgoGap(c, ego, dist => {
+              if (dist >= entry) return connectorPoint(cn, dist - entry);
+              const p = lanePoint(lane, c.s + dist, c.offLeft);
+              return {x: p.x, z: p.y, h: laneHeading(lane, c.s + dist)};
+            }, entry + cn.length);
+            if (Number.isFinite(g)) lead(g, 0);
+          }
+          this.control(c, ap, cn ?? null, t, dt, hold, visible, byLane, byConn);
         }
       }
       // ---- IDM (with smoothed acceleration for natural stops/starts) ----
