@@ -18,7 +18,7 @@ export interface Ped {
   id: number; model: PedModel; obj: THREE.Object3D; mixer: THREE.AnimationMixer; walk: THREE.AnimationAction; idle: THREE.AnimationAction;
   from: Node | null; to: Node | null; prev: Node | null; edge: Edge | null; d: number; len: number; speed: number; lat: number;
   x: number; z: number; h: number; moving: boolean; visible: boolean; active: boolean; script?: ScriptedWalk;
-  prevX: number; prevZ: number; prevDispH: number; dispH: number; curSpeed: number;
+  prevX: number; prevZ: number; prevDispH: number; dispH: number; curSpeed: number; curY: number;
 }
 function lerpAng(a: number, b: number, t: number): number {
   let d = b - a;
@@ -38,21 +38,32 @@ export class Pedestrians {
   nodes: Node[] = [];
   models: PedModel[] = [];
   group = new THREE.Group();
+  private matCache = new Map<string, THREE.MeshStandardMaterial>();
+  private shadowGeo: THREE.PlaneGeometry | null = null;
+  private shadowMat: THREE.MeshBasicMaterial | null = null;
 
-  static async load(parent: THREE.Object3D, count: number): Promise<Pedestrians> {
-    const p = new Pedestrians();
+  static async loadModels(count: number): Promise<PedModel[]> {
+    if (count <= 0) return [];
     const manifest: { file: string }[] = await (await fetch("/assets/pedestrians/manifest.json")).json();
     const loader = new GLTFLoader();
-    for (const m of manifest) {
+    const results = await Promise.allSettled(manifest.map(async (m): Promise<PedModel | null> => {
       const g = await loader.loadAsync(`/assets/pedestrians/${m.file}`);
       const walk = g.animations.find((a) => /(^|\|)(Female_|Man_)?Walk$/.test(a.name));
       const idle = g.animations.find((a) => /(^|\|)(Female_|Man_)?(Idle|Idle_Neutral|Standing)$/.test(a.name));
-      if (!walk || !idle) continue;
+      if (!walk || !idle) return null;
       const box = new THREE.Box3().setFromObject(g.scene), h = box.max.y - box.min.y;
-      p.models.push({ scene: g.scene, walk, idle, scale: 1 / Math.max(h, 1e-3), file: m.file });
+      return { scene: g.scene, walk, idle, scale: 1 / Math.max(h, 1e-3), file: m.file };
+    }));
+    return results.flatMap(result => result.status === "fulfilled" && result.value ? [result.value] : []);
+  }
+
+  static create(parent: THREE.Object3D, count: number, models: PedModel[]): Pedestrians {
+    const p = new Pedestrians();
+    p.models = models;
+    if (models.length) {
+      p.buildGraph();
+      for (let k = 0; k < count; k++) p.spawn(k);
     }
-    p.buildGraph();
-    for (let k = 0; k < count; k++) p.spawn(k);
     parent.add(p.group);
     return p;
   }
@@ -80,10 +91,21 @@ export class Pedestrians {
     obj.scale.setScalar(s);
     // frustum culling with a generous bind-pose sphere (walk/idle stay close to the bind pose): off-screen
     // pedestrians are skipped in the main, AI-camera and shadow passes instead of being skinned every pass
+    // Diverse subtle clothing tint variation so crowd figures don't look cloned
+    const clothTints = [0xffffff, 0xe8dfd1, 0xd8e2ec, 0xf0d8d2, 0xdce6d4, 0xccc6be];
+    const tintIdx = id % clothTints.length;
+    const pTint = new THREE.Color(clothTints[tintIdx]);
     obj.updateMatrixWorld(true);
     obj.traverse((o) => {
       const m = o as THREE.SkinnedMesh; if (!(m as THREE.Mesh).isMesh) return;
       m.castShadow = true; m.frustumCulled = true;
+      if (m.material && (m.material as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+        const orig = m.material as THREE.MeshStandardMaterial;
+        const cKey = `${model.file}|${orig.uuid}|${tintIdx}`;
+        let cached = this.matCache.get(cKey);
+        if (!cached) { cached = orig.clone(); cached.color.multiply(pTint); this.matCache.set(cKey, cached); }
+        m.material = cached;
+      }
       if (m.isSkinnedMesh) { m.computeBoundingSphere(); m.boundingSphere!.radius *= 1.6; }
       else { m.geometry.computeBoundingSphere(); }
     });
@@ -92,6 +114,20 @@ export class Pedestrians {
     walk.play(); idle.play(); idle.weight = 0;
     walk.time = rnd() * model.walk.duration;
     idle.time = rnd() * model.idle.duration;
+    // Shared soft contact shadow disc across all pedestrians (one texture, material, and geometry)
+    if (!this.shadowGeo || !this.shadowMat) {
+      const sc = document.createElement("canvas"); sc.width = sc.height = 64;
+      const sx = sc.getContext("2d")!;
+      const sg = sx.createRadialGradient(32, 32, 4, 32, 32, 30);
+      sg.addColorStop(0, "rgba(8,8,10,0.55)"); sg.addColorStop(1, "rgba(8,8,10,0)");
+      sx.fillStyle = sg; sx.fillRect(0, 0, 64, 64);
+      const tex = new THREE.CanvasTexture(sc);
+      this.shadowMat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.72, polygonOffset: true, polygonOffsetFactor: -4 });
+      this.shadowGeo = new THREE.PlaneGeometry(0.95, 0.95);
+      this.shadowGeo.rotateX(-Math.PI / 2);
+    }
+    const disc = new THREE.Mesh(this.shadowGeo, this.shadowMat);
+    disc.scale.setScalar(1 / s); disc.position.y = 0.025 / s; obj.add(disc);
     const starts = this.nodes.filter((n) => n.edges.some((e) => !e.cross));     // grid-edge corners only have crossings
     const from = starts[Math.floor(rnd() * starts.length)];
     const edges = from.edges.filter((e) => !e.cross);
@@ -99,7 +135,7 @@ export class Pedestrians {
     const initH = Math.atan2(-(edge.to.z - from.z), edge.to.x - from.x);
     const ped: Ped = { id: 100000 + id, model, obj, mixer, walk, idle, from, to: edge.to, prev: null, edge, d: 0, len: 1, speed: 1.15 + rnd() * 0.35,
       lat: (rnd() - 0.5) * 1.2, x: from.x, z: from.z, h: initH, moving: true, visible: true, active: true,
-      prevX: from.x, prevZ: from.z, prevDispH: initH, dispH: initH, curSpeed: 0 };
+      prevX: from.x, prevZ: from.z, prevDispH: initH, dispH: initH, curSpeed: 0, curY: KERB_H };
     ped.len = Math.hypot(edge.to.x - from.x, edge.to.z - from.z); ped.d = rnd() * ped.len;
     const ux = (edge.to.x - from.x) / ped.len, uz = (edge.to.z - from.z) / ped.len;
     ped.x = ped.prevX = from.x + ux * ped.d; ped.z = ped.prevZ = from.z + uz * ped.d;
@@ -107,7 +143,7 @@ export class Pedestrians {
     this.group.add(obj); this.peds.push(ped);
   }
 
-  private nextEdge(p: Ped, t: number): Edge | null {
+  private nextEdge(p: Ped, t: number, ego?: { x: number; z: number }): Edge | null {
     const at = p.from!;
     const back = (e: Edge) => e.to === p.prev;
     let opts = at.edges.filter((e) => !back(e));
@@ -116,6 +152,8 @@ export class Pedestrians {
     if (pick.cross) {
       const el = redElapsed(pick.cross.i, pick.cross.j, pick.cross.axis, t);
       if (el === null || el > 3.5) return null;                      // wait at the kerb for the next pedestrian phase
+      // Check approaching ego vehicle before stepping off the kerb!
+      if (ego && Math.hypot(ego.x - p.x, ego.z - p.z) < 16) return null;
     }
     return pick;
   }
@@ -146,7 +184,7 @@ export class Pedestrians {
         p.curSpeed += (0 - p.curSpeed) * Math.min(1, dt * 6);
       }
       if (!p.script && !p.edge) {
-        const e = this.nextEdge(p, t);
+        const e = this.nextEdge(p, t, ego);
         if (e) { p.edge = e; p.to = e.to; p.len = Math.hypot(e.to.x - p.from!.x, e.to.z - p.from!.z); p.d = 0; }
       }
       if (!p.script && p.edge && p.from && p.to) {
@@ -177,7 +215,9 @@ export class Pedestrians {
     p.visible = near; p.obj.visible = near;
     if (!near) return;
     const onRoadNow = this.onCarriageway(rx, rz);
-    p.obj.position.set(rx, onRoadNow ? 0 : KERB_H, rz); p.obj.rotation.y = rh + Math.PI / 2;     // models face +Z
+    const targetY = onRoadNow ? 0 : KERB_H;
+    p.curY += (targetY - p.curY) * (dt > 0 ? Math.min(1, dt * 10) : 1);
+    p.obj.position.set(rx, p.curY, rz); p.obj.rotation.y = rh + Math.PI / 2;     // models face +Z
     const speedRatio = Math.min(1.5, Math.max(0, p.curSpeed / 1.3));
     const wTarget = p.moving ? Math.min(1, speedRatio + 0.15) : 0;
     p.walk.weight += (wTarget - p.walk.weight) * Math.min(1, dt * 6);
@@ -192,8 +232,8 @@ export class Pedestrians {
   }
 
   /** oriented boxes (LiDAR targets / collisions / NPC yielding) of active pedestrians */
-  boxes(): { x: number; z: number; h: number; hl: number; hw: number; id: number; type: string; kind: "pedestrian" }[] {
-    return this.peds.filter((p) => p.active).map((p) => ({ x: p.x, z: p.z, h: p.h, hl: 0.22, hw: 0.28, id: p.id, type: "pedestrian", kind: "pedestrian" as const }));
+  boxes(): { x: number; z: number; h: number; hl: number; hw: number; id: number; type: string; kind: "pedestrian"; v: number }[] {
+    return this.peds.filter((p) => p.active).map((p) => ({ x: p.x, z: p.z, h: p.h, hl: 0.22, hw: 0.28, id: p.id, type: "pedestrian", v: p.moving ? p.curSpeed : 0, kind: "pedestrian" as const }));
   }
 
   setAll(active: boolean) { for (const p of this.peds) { p.active = active; p.script = undefined; if (active && !p.edge) { p.from = this.nodes[Math.floor(rnd() * this.nodes.length)]; } } }

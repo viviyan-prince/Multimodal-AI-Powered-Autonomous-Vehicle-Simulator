@@ -23,7 +23,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from avsim.petaledge import config
 from avsim.petaledge.auth import DriverAuth
 from avsim.petaledge.sidecar import RuntimeUnavailable, Sidecar
-from face_voice_kit.voice_bot import announce_autopilot, greet_driver
+from face_voice_kit.voice_bot import announce_arrival, announce_autopilot, cancel_greeting, greet_driver
 
 router = APIRouter()
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -201,8 +201,12 @@ async def ws_petaledge(ws: WebSocket):
             a.busy = False
 
     try:
-        hello = json.loads(await ws.receive_text())
-        if hello.get("type") != "hello" or not hello.get("page"):
+        try:
+            hello = json.loads(await ws.receive_text())
+        except json.JSONDecodeError:
+            await ws.close(code=1002)
+            return
+        if not isinstance(hello, dict) or hello.get("type") != "hello" or not hello.get("page"):
             await ws.close(code=1002)
             return
         if isinstance(hello.get("destinations"), list):
@@ -260,10 +264,16 @@ async def ws_petaledge(ws: WebSocket):
                     try:
                         loop = asyncio.get_running_loop()
 
-                        def _handle_destination(dest: str, _loop=loop) -> None:
+                        def _handle_destination(dest: str, _loop=loop) -> bool:
                             if PE.auth.locked or PE.on_destination is None:
-                                return
-                            asyncio.run_coroutine_threadsafe(PE.on_destination(dest), _loop)
+                                return False
+                            fut = asyncio.run_coroutine_threadsafe(PE.on_destination(dest), _loop)
+                            try:
+                                res = fut.result(timeout=8.0)
+                                return res is not False
+                            except Exception as exc:
+                                print(f"[voice_bot] Destination dispatch error: {exc}", flush=True)
+                                return False
 
                         def _handle_busy(busy: bool) -> None:
                             PE.voice_busy = bool(busy)
@@ -279,7 +289,14 @@ async def ws_petaledge(ws: WebSocket):
                     except Exception as e:
                         print(f"[voice_bot] Could not trigger greeting: {e}", flush=True)
             elif msg.get("text"):
-                m, err = json.loads(msg["text"]), None
+                try:
+                    m = json.loads(msg["text"])
+                except json.JSONDecodeError:
+                    await send({"type": "state", "auth": PE.auth.snapshot(time.monotonic()), "runtime": PE.runtime(), "error": "invalid JSON"})
+                    continue
+                if not isinstance(m, dict):
+                    continue
+                err = None
                 if m.get("type") == "gesture":
                     if PE.auth.locked:
                         await send({"type": "gesture", "id": m.get("id"), "error": "locked"})
@@ -299,7 +316,12 @@ async def ws_petaledge(ws: WebSocket):
                     if not PE.auth.locked:
                         announce_autopilot(bool(m.get("engaged")))
                     continue
+                if m.get("type") == "arrival":
+                    if not PE.auth.locked:
+                        announce_arrival(m.get("destination"))
+                    continue
                 if m.get("type") == "lock":
+                    cancel_greeting()
                     PE.auth.lock("Vehicle locked")
                     if audio is not None:
                         audio.clear()
@@ -314,5 +336,6 @@ async def ws_petaledge(ws: WebSocket):
         for t in list(tasks):
             t.cancel()
         if PE.ws is ws:
+            cancel_greeting()
             PE.ws = None
             PE.voice_busy = False

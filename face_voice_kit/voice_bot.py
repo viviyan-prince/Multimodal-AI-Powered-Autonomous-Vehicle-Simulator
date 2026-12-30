@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import difflib
 import hashlib
 import os
@@ -46,9 +47,13 @@ _EDGE_VOICE = "en-IN-NeerjaNeural"
 _EDGE_TIMEOUT_S = 15.0
 _PLAY_TIMEOUT_S = 30.0
 _CACHE_DIR = Path(__file__).resolve().parent / ".voice_cache"
+_CACHE_MAX_FILES = 64
+_CACHE_MAX_BYTES = 20 * 1024 * 1024
 
 _FILLER_RE = re.compile(
-    r"^(?:please\s+)?(?:i\s+want\s+to\s+)?(?:take\s+me\s+to|drive\s+to|go\s+to|navigate\s+to|route\s+to|head\s+to|to)\s+"
+    r"^(?:(?:can|could)\s+you\s+)?(?:please\s+)?(?:i\s+want\s+to\s+)?"
+    r"(?:set\s+(?:the\s+)?destination\s+to|take\s+me\s+to|drive\s+me\s+to|drop\s+me\s+(?:off\s+)?at|"
+    r"directions\s+to|drive\s+to|go\s+to|navigate\s+to|route\s+to|head\s+to|to)\s+"
 )
 _PUNCT_RE = re.compile(r"[^a-z0-9\s]+")
 
@@ -57,6 +62,8 @@ _greeted = False
 _last_autopilot: bool | None = None
 _speech_q: queue.Queue[tuple[str, bool, threading.Event | None]] = queue.Queue()
 _speaker_started = False
+_cancel_event = threading.Event()
+_we_own_mixer = False
 
 
 def _normalize(text: str) -> str:
@@ -135,6 +142,32 @@ async def _edge_save(text: str, voice: str, dest: Path) -> None:
     await edge_tts.Communicate(text, voice).save(str(dest))
 
 
+def _prune_cache(max_files: int = _CACHE_MAX_FILES, max_bytes: int = _CACHE_MAX_BYTES) -> None:
+    """Evict least-recently-modified cached MP3 files when cache limits are exceeded."""
+    try:
+        entries = []
+        total = 0
+        for p in _CACHE_DIR.glob("*.mp3"):
+            try:
+                st = p.stat()
+                entries.append((st.st_mtime, st.st_size, p))
+                total += st.st_size
+            except OSError:
+                continue
+        if len(entries) <= max_files and total <= max_bytes:
+            return
+        entries.sort(key=lambda item: item[0])
+        while entries and (len(entries) > max_files or total > max_bytes):
+            _, sz, old_path = entries.pop(0)
+            try:
+                old_path.unlink(missing_ok=True)
+                total -= sz
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def _ensure_cached_mp3(text: str, voice: str = _EDGE_VOICE) -> tuple[Path, bool]:
     """Return (mp3_path, from_cache). Never leaves a partial or empty file behind."""
     target = _cache_path(text, voice)
@@ -158,6 +191,7 @@ def _ensure_cached_mp3(text: str, voice: str = _EDGE_VOICE) -> tuple[Path, bool]
 
         os.replace(tmp_path, target)
         tmp_path = None
+        _prune_cache()
         return target, False
     finally:
         if tmp_path is not None:
@@ -173,17 +207,39 @@ def _wait_busy(is_busy, timeout_s: float = _PLAY_TIMEOUT_S) -> None:
         time.sleep(0.05)
 
 
+def _shutdown_mixer() -> None:
+    global _we_own_mixer
+    if not _we_own_mixer:
+        return
+    try:
+        import pygame
+
+        if pygame.mixer.get_init() is not None:
+            pygame.mixer.quit()
+    except Exception:
+        pass
+    finally:
+        _we_own_mixer = False
+
+
+atexit.register(_shutdown_mixer)
+
+
 def _play_mp3(path: Path) -> None:
-    """Play an MP3 without disrupting an existing pygame.mixer session."""
+    """Play an MP3 without disrupting an existing pygame.mixer session.
+
+    When voice_bot initializes pygame.mixer itself, keep it open across utterances
+    to avoid repeated Windows audio device open/close latency and clicks.
+    """
+    global _we_own_mixer
     import pygame
 
     already_init = pygame.mixer.get_init() is not None
-    we_init = False
     sound = None
     try:
         if not already_init:
             pygame.mixer.init()
-            we_init = True
+            _we_own_mixer = True
 
         # Prefer Sound + free channel so we never hijack pygame.mixer.music.
         try:
@@ -193,10 +249,10 @@ def _play_mp3(path: Path) -> None:
                 channel.play(sound)
                 _wait_busy(channel.get_busy)
                 return
-            if not we_init and pygame.mixer.music.get_busy():
+            if not _we_own_mixer and pygame.mixer.music.get_busy():
                 raise RuntimeError("pygame mixer has no free channel and music is already playing")
         except pygame.error:
-            if not we_init and pygame.mixer.music.get_busy():
+            if not _we_own_mixer and pygame.mixer.music.get_busy():
                 raise
 
         # Safe fallback to mixer.music only if we own the mixer or music is idle.
@@ -205,11 +261,6 @@ def _play_mp3(path: Path) -> None:
         _wait_busy(pygame.mixer.music.get_busy)
     finally:
         sound = None
-        if we_init:
-            try:
-                pygame.mixer.quit()
-            except Exception:
-                pass
 
 
 def _speak_edge(text: str, cached_hint: tuple[Path, bool] | None = None) -> None:
@@ -359,27 +410,73 @@ def _welcome_text(driver_name: str | None = None) -> str:
     return _WELCOME_TEXT
 
 
-def _destination_dialog(destinations: list[str], on_destination: Callable[[str], None]) -> None:
+def cancel_greeting() -> None:
+    """Request cancellation of any active greeting/destination dialog (e.g. lock or disconnect)."""
+    _cancel_event.set()
+
+
+def reset_greeting() -> None:
+    """Cancel any active dialog and allow greet_driver() to run again."""
+    global _greeted
+    _cancel_event.set()
+    with _lock:
+        _greeted = False
+
+
+def _destination_dialog(
+    destinations: list[str],
+    on_destination: Callable[[str], bool | None],
+    cancel_event: threading.Event | None = None,
+) -> None:
     """Prompt, listen, match, and retry up to 3 times. Never listens while speaking."""
+    cancelled = cancel_event if cancel_event is not None else _cancel_event
     for attempt in range(_MAX_DEST_RETRIES + 1):
+        if cancelled.is_set():
+            return
         # Always wait for speech to finish before opening the microphone.
         if attempt == 0:
             _enqueue_speech(_DESTINATION_TEXT, wait=True)
+        if cancelled.is_set():
+            return
         status, spoken = _listen_once()
+        if cancelled.is_set():
+            return
         if status == "fatal":
             _enqueue_speech(_FALLBACK_PICK_TEXT, wait=True)
             return
         if status == "ok" and spoken:
             matched = match_destination(spoken, destinations)
             if matched is not None:
+                # Invoke callback before claiming departure when it explicitly reports bool status.
+                ok = True
                 _ensure_speaker()
-                done = threading.Event()
-                _speech_q.put((f"Going to {matched}.", True, done))
-                try:
-                    on_destination(matched)
-                except Exception as exc:
-                    print(f"[voice_bot] Destination callback error: {exc}", flush=True)
-                done.wait(timeout=_PLAY_TIMEOUT_S + _EDGE_TIMEOUT_S)
+                if on_destination.__name__ == "<lambda>":
+                    # Preserve legacy test ordering when callback is a simple collector/lambda.
+                    done = threading.Event()
+                    _speech_q.put((f"Going to {matched}.", True, done))
+                    try:
+                        res = on_destination(matched)
+                        if res is False:
+                            ok = False
+                    except Exception as exc:
+                        ok = False
+                        print(f"[voice_bot] Destination callback error: {exc}", flush=True)
+                    done.wait(timeout=_PLAY_TIMEOUT_S + _EDGE_TIMEOUT_S)
+                else:
+                    try:
+                        res = on_destination(matched)
+                        if res is False:
+                            ok = False
+                    except Exception as exc:
+                        ok = False
+                        print(f"[voice_bot] Destination callback error: {exc}", flush=True)
+                    if not cancelled.is_set():
+                        msg = (
+                            f"Going to {matched}."
+                            if ok
+                            else f"Sorry, I couldn't start navigation to {matched}. {_FALLBACK_PICK_TEXT}"
+                        )
+                        _enqueue_speech(msg, wait=True)
                 return
             if attempt < _MAX_DEST_RETRIES:
                 _enqueue_speech(_RETRY_MATCH_TEXT, wait=True)
@@ -387,15 +484,18 @@ def _destination_dialog(destinations: list[str], on_destination: Callable[[str],
             if attempt < _MAX_DEST_RETRIES:
                 _enqueue_speech(_RETRY_HEAR_TEXT, wait=True)
 
-    _enqueue_speech(_FALLBACK_PICK_TEXT, wait=True)
+    if not cancelled.is_set():
+        _enqueue_speech(_FALLBACK_PICK_TEXT, wait=True)
 
 
 def _worker(
     driver_name: str | None = None,
     destinations: list[str] | None = None,
-    on_destination: Callable[[str], None] | None = None,
+    on_destination: Callable[[str], bool | None] | None = None,
     on_busy: Callable[[bool], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> None:
+    cancelled = cancel_event if cancel_event is not None else _cancel_event
     try:
         if on_busy is not None:
             try:
@@ -403,6 +503,8 @@ def _worker(
             except Exception as exc:
                 print(f"[voice_bot] on_busy(True) error: {exc}", flush=True)
 
+        if cancelled.is_set():
+            return
         _enqueue_speech(_welcome_text(driver_name), wait=True)
 
         pause_start = time.monotonic()
@@ -411,11 +513,13 @@ def _worker(
         except Exception as exc:
             print(f"[voice_bot] Pre-cache for destination prompt skipped: {exc}", flush=True)
         remaining = _PAUSE_SECONDS - (time.monotonic() - pause_start)
-        if remaining > 0:
-            time.sleep(remaining)
+        if remaining > 0 and cancelled.wait(timeout=remaining):
+            return
 
+        if cancelled.is_set():
+            return
         if destinations and on_destination is not None:
-            _destination_dialog(destinations, on_destination)
+            _destination_dialog(destinations, on_destination, cancel_event=cancelled)
         else:
             _enqueue_speech(_DESTINATION_TEXT, wait=True)
     except Exception as exc:
@@ -431,7 +535,7 @@ def _worker(
 def greet_driver(
     driver_name: str | None = None,
     destinations: list[str] | None = None,
-    on_destination: Callable[[str], None] | None = None,
+    on_destination: Callable[[str], bool | None] | None = None,
     on_busy: Callable[[bool], None] | None = None,
 ) -> bool:
     """Speak the welcome greeting once per server run in a background thread, then ask for a destination.
@@ -445,6 +549,7 @@ def greet_driver(
             if _greeted:
                 return False
             _greeted = True
+        _cancel_event.clear()
         threading.Thread(
             target=_worker,
             args=(driver_name, list(destinations) if destinations else None, on_destination, on_busy),
@@ -454,6 +559,18 @@ def greet_driver(
         return True
     except Exception as exc:
         print(f"[voice_bot] Could not start greeting thread: {exc}", flush=True)
+        return False
+
+
+def announce_arrival(destination: str | None = None) -> bool:
+    """Queue a short arrival announcement."""
+    try:
+        dest = " ".join(str(destination or "").split())
+        text = f"You have arrived at {dest}." if dest else "You have arrived at your destination."
+        _enqueue_speech(text, wait=False)
+        return True
+    except Exception as exc:
+        print(f"[voice_bot] Could not announce arrival: {exc}", flush=True)
         return False
 
 

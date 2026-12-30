@@ -12,8 +12,8 @@ from multiprocessing import shared_memory
 
 import numpy as np
 
-# meta layout (float64): [latest_frame_id, then per slot: seq, frame_id, sim_time, wall_time]
-_META_HEAD = 1
+# meta layout (float64): [latest_frame_id, generation, then per slot: seq, frame_id, sim_time, wall_time]
+_META_HEAD = 2
 _META_PER_SLOT = 4
 
 
@@ -60,6 +60,15 @@ class FrameRing:
         return _META_HEAD + _META_PER_SLOT * slot
 
     # ---------- writer ----------
+    @property
+    def generation(self) -> int:
+        return int(self.meta[1])
+
+    def reset(self) -> None:
+        """Invalidate pending frames before the writer reuses scenario frame IDs."""
+        self.meta[0] = -1
+        self.meta[1] += 1
+
     def write(self, frame: np.ndarray, frame_id: int, sim_time: float) -> None:
         slot = frame_id % self.spec.n_slots
         m = self._slot_meta(slot)

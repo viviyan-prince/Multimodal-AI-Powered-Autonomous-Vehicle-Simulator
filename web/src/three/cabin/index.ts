@@ -21,6 +21,19 @@ let current: Cabin | null = null;
 /** cockpit.ts hands over the 5 Hz dashboard state and, once per driver-view frame, the renderer */
 export const setDash = (s: DashState) => { if (current) current.dash = s; };
 export const cabinPrepare = (r: THREE.WebGLRenderer) => current?.prepare(r);
+/** Permanently detach and dispose the legacy PetalBot Cabin once the Cybercab cockpit replaces it. */
+export function disposeLegacyCabin() {
+  const c = current;
+  if (!c) return;
+  current = null;
+  c.rig.tick = null;
+  c.dash = null;
+  c.rig.parent?.remove(c.rig);
+  c.rig.traverse((o) => {
+    const me = o as THREE.Mesh;
+    if (me.isMesh) me.geometry?.dispose();
+  });
+}
 
 /** group whose matrix update is the per-frame hook: it runs after main.ts set the wheel angle and before the car is drawn */
 class Rig extends THREE.Group { tick: (() => void) | null = null; override updateMatrixWorld(force?: boolean) { this.tick?.(); super.updateMatrixWorld(force); } }
@@ -28,7 +41,7 @@ class Rig extends THREE.Group { tick: (() => void) | null = null; override updat
 export class Cabin {
   static get active() { return current; }
   rig = new Rig(); wheel = new THREE.Group(); hands = new THREE.Group(); cluster: Screen; centre: Screen; arms = new DriverArms();
-  dash: DashState | null = null; engine = new EngineModel(); private sound = new EngineSound(new URLSearchParams(location.search).get("sound") !== "0");
+  dash: DashState | null = null; engine = new EngineModel(); private sound = new EngineSound(false);
   private column = new THREE.Group(); private lever = new THREE.Group(); private cap = new THREE.Group(); private glow: THREE.MeshBasicMaterial[] = []; private screens: THREE.MeshBasicMaterial[] = [];
   private btnGlow!: THREE.MeshBasicMaterial; private last = performance.now(); private lastPaint = 0; private on = false; private gear = ""; private power = 0; private since = 99; private kick = 0; private kmh = 0; private lat = 0; private lastPhi = 0;
   private time = 0; private shown = ""; private env: THREE.Texture | null = null; private bakeMeshes: THREE.Mesh[] = []; private known = false;

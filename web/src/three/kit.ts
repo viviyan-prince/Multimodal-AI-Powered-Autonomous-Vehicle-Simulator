@@ -1,6 +1,7 @@
 // Shared helpers and materials. Batching, canvas textures and the facade/asphalt/paving
 // materials are ported from the PetalBot reference (city.js) and adapted to three r187.
 import * as THREE from "three";
+import { WEATHER_TIME, WEATHER_WETNESS } from "./weather";
 
 let seed = 7;
 export function setSeed(s: number) { seed = s; }
@@ -287,7 +288,20 @@ export function makeMaterials() {
     }
     for (let i = 0; i < 3; i++) { x.fillStyle = "rgba(30,30,33,.35)"; x.fillRect(rnd() * w, rnd() * h, 60 + rnd() * 120, 40 + rnd() * 80); } // patch repairs
   });
-  M.asphalt = new THREE.MeshStandardMaterial({ map: asp, vertexColors: true, roughness: 0.88 }); antiTile(M.asphalt as THREE.MeshStandardMaterial, 0.071, 0.07);
+  M.asphalt = new THREE.MeshStandardMaterial({ map: asp, vertexColors: true, roughness: 0.88 });
+  // City-wide anti-tiling + dynamic wet asphalt puddle reflections
+  M.asphalt.onBeforeCompile = (s) => {
+    s.uniforms.uWetness = WEATHER_WETNESS;
+    s.fragmentShader = s.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float uWetness;\nfloat ch2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\nfloat cvn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(ch2(i), ch2(i + vec2(1.0, 0.0)), f.x), mix(ch2(i + vec2(0.0, 1.0)), ch2(i + vec2(1.0, 1.0)), f.x), f.y); }")
+      .replace("#include <map_fragment>", `#include <map_fragment>
+        { float m1 = texture2D(map, vMapUv * 0.0710).r; float m2 = texture2D(map, vMapUv * 0.0263 + 0.31).g;
+          diffuseColor.rgb *= (1.0 + 0.070 * ((m1 + m2) * 3.2 - 1.6)) * mix(1.0, 0.50, uWetness); }`)
+      .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>
+        { float p1 = cvn(vMapUv * 0.9) * 0.65 + cvn(vMapUv * 2.4 + 3.1) * 0.35;
+          roughnessFactor = mix(roughnessFactor, mix(0.28, 0.07, smoothstep(0.48, 0.72, p1)), uWetness); }`);
+  };
+  (M.asphalt as THREE.MeshStandardMaterial).customProgramCacheKey = () => "city_asphalt_wet_v2";
   const gr = canvasTex(512, 512, (x, w, h) => {
     x.fillStyle = "#5a6b3a"; x.fillRect(0, 0, w, h);
     for (let i = 0; i < 20000; i++) { const g = (70 + rnd() * 75) | 0; x.strokeStyle = `rgba(${(g * 0.72) | 0},${g},${(g * 0.4) | 0},.55)`; const a = rnd() * w, b = rnd() * h; x.beginPath(); x.moveTo(a, b); x.lineTo(a + rnd() * 4 - 2, b - 3 - rnd() * 6); x.stroke(); }
@@ -331,9 +345,65 @@ export function makeMaterials() {
       x.beginPath(); x.ellipse(0, 0, 7 + rnd() * 4, 3 + rnd() * 2, 0, 0, 7); x.fill(); x.restore();
     }
   }, true, false);
-  M.leaf = new THREE.MeshStandardMaterial({ map: leaf, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.85, vertexColors: true });
-  const bark = canvasTex(128, 256, (x, w, h) => { x.fillStyle = "#5a4836"; x.fillRect(0, 0, w, h); for (let i = 0; i < 400; i++) { x.fillStyle = `rgba(${rnd() < 0.5 ? "30,24,18" : "140,124,104"},.35)`; x.fillRect(rnd() * w, rnd() * h, 1 + rnd() * 2, 6 + rnd() * 20); } });
-  M.bark = new THREE.MeshStandardMaterial({ map: bark, vertexColors: true, roughness: 0.95 });
+  M.leaf = new THREE.MeshStandardMaterial({ map: leaf, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.78, metalness: 0.0, vertexColors: true });
+  (M.leaf as THREE.MeshStandardMaterial).onBeforeCompile = (s) => {
+    s.uniforms.uTime = WEATHER_TIME;
+    s.uniforms.uWet = WEATHER_WETNESS;
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform float uTime;\nuniform float uWet;\nvarying float vCityLeafH;\nvarying vec3 vCityLeafW;")
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+        {
+          vec4 wp = modelMatrix * vec4(transformed, 1.0);
+          vCityLeafH = clamp((wp.y - 1.5) / 6.0, 0.0, 1.0);
+          float mask = smoothstep(0.5, 3.0, wp.y);
+          float ph = wp.x * 0.25 + wp.z * 0.22;
+          float gust = 1.0 + uWet * 0.75 + 0.35 * sin(uTime * 0.38 + ph * 0.6);
+          float trunkS = sin(uTime * 0.95 + ph) * 0.068 * gust * mask;
+          float branchS = sin(uTime * 1.48 + ph * 1.6 + wp.y * 0.32) * 0.075 * gust * mask;
+          float flut = (sin(uTime * 4.4 + wp.x * 1.1 + wp.z * 0.95 + wp.y * 0.6) * 0.024 + cos(uTime * 6.8 + wp.x * 1.8) * 0.012) * gust * mask * (0.3 + 0.7 * uv.y);
+          transformed.x += trunkS + branchS + flut;
+          transformed.y += sin(uTime * 3.6 + ph * 2.1) * 0.016 * gust * mask;
+          transformed.z += trunkS * 0.62 + branchS * 0.65 + flut * 0.72;
+          vCityLeafW = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        }`,
+      );
+    s.fragmentShader = s.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying float vCityLeafH;\nvarying vec3 vCityLeafW;")
+      .replace(
+        "#include <lights_fragment_end>",
+        `#include <lights_fragment_end>
+        vec3 sunDir = normalize(vec3(0.58, 0.64, -0.50));
+        vec3 vDir = normalize(cameraPosition - vCityLeafW);
+        float trans = pow(clamp(dot(-vDir, sunDir), 0.0, 1.0), 2.2) * 0.40 + 0.10;
+        reflectedLight.indirectDiffuse *= mix(0.64, 1.06, vCityLeafH);
+        reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.28, 0.36, 0.09) * trans * vCityLeafH;`,
+      );
+  };
+  (M.leaf as THREE.MeshStandardMaterial).customProgramCacheKey = () => "city_leaf_wind_v3";
+  const bark = canvasTex(128, 256, (x, w, h) => { x.fillStyle = "#4d3e30"; x.fillRect(0, 0, w, h); for (let i = 0; i < 650; i++) { x.fillStyle = `rgba(${rnd() < 0.6 ? "24,18,12" : "130,114,92"},.38)`; x.fillRect(rnd() * w, rnd() * h, 1 + rnd() * 2.5, 10 + rnd() * 34); } });
+  M.bark = new THREE.MeshStandardMaterial({ map: bark, vertexColors: true, roughness: 0.96, metalness: 0.0 });
+  (M.bark as THREE.MeshStandardMaterial).onBeforeCompile = (s) => {
+    s.uniforms.uTime = WEATHER_TIME;
+    s.uniforms.uWet = WEATHER_WETNESS;
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform float uTime;\nuniform float uWet;")
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+        {
+          vec4 wp = modelMatrix * vec4(transformed, 1.0);
+          float mask = smoothstep(0.8, 4.5, wp.y);
+          float ph = wp.x * 0.25 + wp.z * 0.22;
+          float gust = 1.0 + uWet * 0.75 + 0.35 * sin(uTime * 0.38 + ph * 0.6);
+          float trunkS = sin(uTime * 0.95 + ph) * 0.068 * gust * mask;
+          transformed.x += trunkS;
+          transformed.z += trunkS * 0.62;
+        }`,
+      );
+  };
+  (M.bark as THREE.MeshStandardMaterial).customProgramCacheKey = () => "city_bark_wind_v3";
 }
 
 /** Fine grain map for interior plastics/fabric (neutral grey, multiplies vertex colour). */

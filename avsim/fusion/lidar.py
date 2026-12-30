@@ -34,7 +34,39 @@ class LidarCluster:
         return self.pts.mean(axis=0)
 
 
-def lidar_points(cloud, max_range: float = 50.0):
+THREE_LIDAR_RANGE_M = 50.0  # matches the Three.js 720-ray scanner
+
+
+def visible_samples(cloud: np.ndarray, samples: np.ndarray, max_range: float) -> np.ndarray:
+    """Check ego-frame sample points against raw beam ranges, including occlusion."""
+    r = np.linalg.norm(samples, axis=-1)
+    ray = np.arctan2(samples[..., 1], samples[..., 0]) * (len(cloud) / (2 * np.pi))
+    lower = np.floor(ray).astype(int)
+    # Both adjacent beams must reach the sample. Leave margin for scan quantization.
+    free = np.minimum(cloud[lower % len(cloud)], cloud[(lower + 1) % len(cloud)]) * max_range
+    return r + .35 <= free
+
+
+def visible_path_distance(cloud: np.ndarray, path: np.ndarray, half_width: float, max_range: float) -> float:
+    """Length of the contiguous observed corridor from the current pose."""
+    path = np.asarray(path)
+    delta = np.diff(path, axis=0)
+    length = np.linalg.norm(delta, axis=1)
+    keep = length > 1e-6
+    if not keep.any():
+        return 0.
+    length = length[keep]
+    unit = delta[keep] / length[:, None]
+    normal = np.column_stack([-unit[:, 1], unit[:, 0]])
+    offsets = np.linspace(-half_width, half_width, 5)
+    ends = path[1:][keep]
+    samples = ends[:, None, :] + offsets[None, :, None] * normal[:, None, :]
+    visible = visible_samples(cloud, samples, max_range).all(axis=1)
+    blocked = np.flatnonzero(~visible)
+    return float(length[:blocked[0]].sum() if blocked.size else length.sum())
+
+
+def lidar_points(cloud, max_range: float = THREE_LIDAR_RANGE_M):
     cloud = np.asarray(cloud, dtype=float)
     n = len(cloud)
     idx = np.nonzero(cloud < 0.999)[0]

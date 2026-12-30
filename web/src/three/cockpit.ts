@@ -18,9 +18,9 @@ export class Mirrors {
   rear: MirrorCam; left: MirrorCam; right: MirrorCam; private k = 0; lastMs = 0;
   constructor(car: PlayerCar) {
     const make = (w: number, h: number, vfov: number, pos: number[], yaw: number, parent: THREE.Object3D, glass: THREE.Mesh): MirrorCam => {
-      const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 2 });
+      const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 0 });
       rt.texture.wrapS = THREE.RepeatWrapping; rt.texture.repeat.set(-1, 1); rt.texture.offset.set(1, 0);   // mirror image
-      const cam = new THREE.PerspectiveCamera(vfov, w / h, 0.3, 220);
+      const cam = new THREE.PerspectiveCamera(vfov, w / h, 0.3, 140);
       cam.position.set(pos[0], pos[1], pos[2]); cam.rotation.set(0, Math.PI / 2 + yaw, 0); parent.add(cam);
       cam.layers.set(0);                                     // world + traffic only; the ego body is on EGO_LAYER
       const m = glass.material as THREE.MeshBasicMaterial; m.map = rt.texture; m.color.setRGB(0.92, 0.94, 0.96); m.needsUpdate = true;
@@ -30,11 +30,13 @@ export class Mirrors {
     this.left = make(256, 160, 19, [0.72, 1.0, -1.0], -0.2, car.tilt, car.mirrors.left);
     this.right = make(256, 160, 19, [0.72, 1.0, 1.0], 0.2, car.tilt, car.mirrors.right);
   }
-  /** Rear-view every other frame, wing mirrors alternate on the remaining frames (~30 / 15 / 15 Hz at 60 FPS). */
+  /** Update mirrors on alternating frames (rear ~15 Hz, wings ~7.5 Hz at 60 FPS) to protect frame budget. */
   update(r: THREE.WebGLRenderer, scene: THREE.Scene) {
     cabinPrepare(r);
+    this.k++;
+    if (this.k % 2 !== 0) return;
     const t0 = performance.now();
-    const m = this.k % 2 === 0 ? this.rear : this.k % 4 === 1 ? this.left : this.right; this.k++;
+    const m = this.k % 4 === 0 ? this.rear : this.k % 8 === 2 ? this.left : this.right;
     r.setRenderTarget(m.rt); r.render(scene, m.cam); r.setRenderTarget(null);
     this.lastMs = performance.now() - t0;
   }

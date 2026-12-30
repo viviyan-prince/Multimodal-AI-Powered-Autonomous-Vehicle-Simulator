@@ -16,7 +16,8 @@ def main(group=5):
             b = p.chromium.launch(channel="msedge", headless=False, args=["--ignore-gpu-blocklist"])
             pg = b.new_page(viewport={"width": 1600, "height": 900})
             pg.on("console", lambda m: m.type == "error" and errs.append(m.text)); pg.on("pageerror", lambda e: errs.append(str(e)))
-            pg.goto("http://127.0.0.1:5181/three.html?q=med"); time.sleep(5)
+            pg.goto("http://127.0.0.1:5181/three.html?q=med")
+            pg.wait_for_function("window.__avsim?.stats().startup.visualAssetsMs != null", timeout=180_000)
             n = pg.evaluate("window.__avsim.modelCount()")
             for k in range(0, n, group):
                 for name, ang in (("front", 0.6), ("rear", -0.6)):

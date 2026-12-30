@@ -1,0 +1,1025 @@
+[
+  {
+    "id": "scania_touring_2026",
+    "type": "bus",
+    "subtype": "coach",
+    "file": "indian/scania_touring_2026.glb",
+    "size_mb": 9.85,
+    "tris": 184578,
+    "materials": 51,
+    "textures": [
+      "512x512"
+    ],
+    "wheel_nodes": 6,
+    "wheel_names": [
+      "Wheel_Front_L",
+      "Wheel_Front_R",
+      "Wheel_Rear_L_1",
+      "Wheel_Rear_L_2",
+      "Wheel_Rear_R_1",
+      "Wheel_Rear_R_2"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": true,
+    "problems": [
+      "Very high poly for NPC; kept 100% original per user rule"
+    ],
+    "verdict": "KEEP"
+  },
+  {
+    "id": "tuktuk_nirmal",
+    "type": "auto_rickshaw",
+    "subtype": "auto_rickshaw",
+    "file": "indian/tuktuk_nirmal.glb",
+    "size_mb": 2.06,
+    "tris": 4798,
+    "materials": 2,
+    "textures": [
+      "2048x2048"
+    ],
+    "wheel_nodes": 3,
+    "wheel_names": [
+      "Wheel_Front",
+      "Wheel_Rear_L",
+      "Wheel_Rear_R"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)"
+    ],
+    "verdict": "FIX"
+  },
+  {
+    "id": "indian_cargo_truck_v1",
+    "type": "truck",
+    "subtype": "truck",
+    "file": "indian/indian_cargo_truck_v1.glb",
+    "size_mb": 0.8,
+    "tris": 15504,
+    "materials": 24,
+    "textures": [
+      "2048x512",
+      "2048x256",
+      "1024x640",
+      "1024x192"
+    ],
+    "wheel_nodes": 6,
+    "wheel_names": [
+      "Wheel_FL",
+      "Wheel_FR",
+      "Wheel_RL1",
+      "Wheel_RL2",
+      "Wheel_RR1",
+      "Wheel_RR2"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": true,
+    "problems": [
+      "Original scratch build (pilot unit awaiting user approval)"
+    ],
+    "verdict": "KEEP"
+  },
+  {
+    "id": "in_bus_01",
+    "type": "bus",
+    "subtype": "city_bus",
+    "file": "indian/in_bus_01.glb",
+    "size_mb": 2.17,
+    "tris": 1448,
+    "materials": 3,
+    "textures": [
+      "2048x2048",
+      "512x512"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Bus_Wheel_Front_L_Traffic_Bus_Component_0",
+      "Traffic_Bus_Wheel_Front_R_Traffic_Bus_Component_0",
+      "Traffic_Bus_Wheel_Rear_L_Traffic_Bus_Component_0",
+      "Traffic_Bus_Wheel_Rear_R_Traffic_Bus_Component_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (1448 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_bus_02",
+    "type": "bus",
+    "subtype": "city_bus",
+    "file": "indian/in_bus_02.glb",
+    "size_mb": 2.18,
+    "tris": 1616,
+    "materials": 3,
+    "textures": [
+      "2048x2048",
+      "512x512"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Bus_Wheel_Front_L_1_Traffic_Bus_Component_1_0",
+      "Traffic_Bus_Wheel_Front_R_1_Traffic_Bus_Component_1_0",
+      "Traffic_Bus_Wheel_Rear_L_1_Traffic_Bus_Component_1_0",
+      "Traffic_Bus_Wheel_Rear_R_1_Traffic_Bus_Component_1_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (1616 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_bus_03",
+    "type": "bus",
+    "subtype": "city_bus",
+    "file": "indian/in_bus_03.glb",
+    "size_mb": 2.17,
+    "tris": 1646,
+    "materials": 3,
+    "textures": [
+      "2048x2048",
+      "512x512"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Bus_Wheel_Front_L_2_Traffic_Bus_Component_2_0",
+      "Traffic_Bus_Wheel_Front_R_2_Traffic_Bus_Component_2_0",
+      "Traffic_Bus_Wheel_Rear_L_2_Traffic_Bus_Component_2_0",
+      "Traffic_Bus_Wheel_Rear_R_2_Traffic_Bus_Component_2_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (1646 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_rickshaw_01",
+    "type": "auto_rickshaw",
+    "subtype": "auto_rickshaw",
+    "file": "indian/in_rickshaw_01.glb",
+    "size_mb": 4.17,
+    "tris": 2682,
+    "materials": 4,
+    "textures": [
+      "2048x2048",
+      "512x512"
+    ],
+    "wheel_nodes": 3,
+    "wheel_names": [
+      "Traffick_Rickshaw_01_Wheel_Front_Traffic_Rickshaw_Component_0",
+      "Traffick_Rickshaw_01_Wheel_Rear_L_Traffic_Rickshaw_Component_0",
+      "Traffick_Rickshaw_01_Wheel_Rear_R_Traffic_Rickshaw_Component_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": true,
+    "problems": [
+      "Low poly (2682 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_rickshaw_02",
+    "type": "auto_rickshaw",
+    "subtype": "auto_rickshaw",
+    "file": "indian/in_rickshaw_02.glb",
+    "size_mb": 4.16,
+    "tris": 2526,
+    "materials": 4,
+    "textures": [
+      "2048x2048",
+      "512x512"
+    ],
+    "wheel_nodes": 3,
+    "wheel_names": [
+      "Traffick_Rickshaw_02_Wheel_Front_Traffic_Rickshaw_Component_1_0",
+      "Traffick_Rickshaw_02_Wheel_Rear_L_Traffic_Rickshaw_Component_1_0",
+      "Traffick_Rickshaw_02_Wheel_Rear_R_Traffic_Rickshaw_Component_1_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": true,
+    "problems": [
+      "Low poly (2526 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_rickshaw_03",
+    "type": "auto_rickshaw",
+    "subtype": "cargo_rickshaw",
+    "file": "indian/in_rickshaw_03.glb",
+    "size_mb": 4.13,
+    "tris": 1388,
+    "materials": 3,
+    "textures": [
+      "2048x2048",
+      "512x512"
+    ],
+    "wheel_nodes": 3,
+    "wheel_names": [
+      "Traffick_Rickshaw_03_Wheel_Front_Traffic_Rickshaw_Component_2_0",
+      "Traffick_Rickshaw_03_Wheel_Rear_L_Traffic_Rickshaw_Component_2_0",
+      "Traffick_Rickshaw_03_Wheel_Rear_R_Traffic_Rickshaw_Component_2_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (1388 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_rickshaw_04",
+    "type": "auto_rickshaw",
+    "subtype": "cargo_rickshaw",
+    "file": "indian/in_rickshaw_04.glb",
+    "size_mb": 4.13,
+    "tris": 1338,
+    "materials": 3,
+    "textures": [
+      "2048x2048",
+      "512x512"
+    ],
+    "wheel_nodes": 3,
+    "wheel_names": [
+      "Traffick_Rickshaw_04_Wheel_Front_Traffic_Rickshaw_Component_3_0",
+      "Traffick_Rickshaw_04_Wheel_Rear_L_Traffic_Rickshaw_Component_3_0",
+      "Traffick_Rickshaw_04_Wheel_Rear_R_Traffic_Rickshaw_Component_3_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (1338 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_motorbike_01",
+    "type": "motorcycle",
+    "subtype": "motorcycle",
+    "file": "indian/in_motorbike_01.glb",
+    "size_mb": 3.09,
+    "tris": 4128,
+    "materials": 4,
+    "textures": [
+      "2048x2048",
+      "1024x1024",
+      "512x512"
+    ],
+    "wheel_nodes": 2,
+    "wheel_names": [
+      "Wheel_traffic_motorbike_01_Front_traffic_motorbike_01_component_0",
+      "Wheel_traffic_motorbike_01_Rear_traffic_motorbike_01_component_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_motorbike_02",
+    "type": "motorcycle",
+    "subtype": "scooter",
+    "file": "indian/in_motorbike_02.glb",
+    "size_mb": 2.67,
+    "tris": 2201,
+    "materials": 3,
+    "textures": [
+      "2048x2048",
+      "1024x1024",
+      "512x512"
+    ],
+    "wheel_nodes": 2,
+    "wheel_names": [
+      "Wheel_traffic_motorbike_02_front_traffic_motorbike_01_component_1_0",
+      "Wheel_traffic_motorbike_02_rear_traffic_motorbike_01_component_1_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (2201 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_motorbike_03",
+    "type": "motorcycle",
+    "subtype": "motorcycle",
+    "file": "indian/in_motorbike_03.glb",
+    "size_mb": 3.1,
+    "tris": 4541,
+    "materials": 4,
+    "textures": [
+      "2048x2048",
+      "1024x1024",
+      "512x512"
+    ],
+    "wheel_nodes": 2,
+    "wheel_names": [
+      "Wheel_traffic_motorbike_03_front_traffic_motorbike_01_component_2_0",
+      "Wheel_traffic_motorbike_03_rear_traffic_motorbike_01_component_2_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "hdr_motorbike_01",
+    "type": "motorcycle",
+    "subtype": "motorcycle",
+    "file": "indian/hdr_motorbike_01.glb",
+    "size_mb": 2.68,
+    "tris": 2695,
+    "materials": 3,
+    "textures": [
+      "2048x2048",
+      "1024x1024",
+      "512x512"
+    ],
+    "wheel_nodes": 0,
+    "wheel_names": [],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (2695 tris)",
+      "No separated wheel nodes (wheels static)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_truck_01",
+    "type": "truck",
+    "subtype": "truck",
+    "file": "indian/in_truck_01.glb",
+    "size_mb": 2.98,
+    "tris": 1794,
+    "materials": 3,
+    "textures": [
+      "2048x2048",
+      "512x512"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Truck_Wheel_Front__L_Traffic_Truck_Component_0",
+      "Traffic_Truck_Wheel_Front__R_Traffic_Truck_Component_0",
+      "Traffic_Truck_Wheel_Rear_L_Traffic_Truck_Component_0",
+      "Traffic_Truck_Wheel_Rear_R_Traffic_Truck_Component_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (1794 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_truck_02",
+    "type": "truck",
+    "subtype": "truck",
+    "file": "indian/in_truck_02.glb",
+    "size_mb": 2.99,
+    "tris": 2100,
+    "materials": 3,
+    "textures": [
+      "2048x2048",
+      "512x512"
+    ],
+    "wheel_nodes": 6,
+    "wheel_names": [
+      "Traffic_Truck_Wheel_Front__R_1_Traffic_Truck_Component_1_0",
+      "Traffic_Truck_Wheel_Front_L_Traffic_Truck_Component_1_0",
+      "Traffic_Truck_Wheel_Rear_L_1_Traffic_Truck_Component_1_0",
+      "Traffic_Truck_Wheel_Rear_L_1_Traffic_Truck_Component_1_0.001",
+      "Traffic_Truck_Wheel_Rear_R_1_Traffic_Truck_Component_1_0",
+      "Traffic_Truck_Wheel_Rear_R_1_Traffic_Truck_Component_1_0.001"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (2100 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_truck_03",
+    "type": "truck",
+    "subtype": "truck",
+    "file": "indian/in_truck_03.glb",
+    "size_mb": 2.99,
+    "tris": 1992,
+    "materials": 3,
+    "textures": [
+      "2048x2048",
+      "512x512"
+    ],
+    "wheel_nodes": 6,
+    "wheel_names": [
+      "Traffic_Truck_Wheel_Front__R_2_Traffic_Truck_Component_2_0",
+      "Traffic_Truck_Wheel_Front_L_1_Traffic_Truck_Component_2_0",
+      "Traffic_Truck_Wheel_Rear_L_1_1_Traffic_Truck_Component_2_0",
+      "Traffic_Truck_Wheel_Rear_L_2_Traffic_Truck_Component_2_0",
+      "Traffic_Truck_Wheel_Rear_R_1_1_Traffic_Truck_Component_2_0",
+      "Traffic_Truck_Wheel_Rear_R_2_Traffic_Truck_Component_2_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (1992 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_emergency_01",
+    "type": "suv",
+    "subtype": "emergency",
+    "file": "indian/in_emergency_01.glb",
+    "size_mb": 0.77,
+    "tris": 1230,
+    "materials": 3,
+    "textures": [
+      "1024x1024",
+      "512x512"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Wheel_traffic_emergency_01_front_L_traffic_emergency_01_component_0",
+      "Wheel_traffic_emergency_01_front_R_traffic_emergency_01_component_0",
+      "Wheel_traffic_emergency_01_rear_L_traffic_emergency_01_component_0",
+      "Wheel_traffic_emergency_01_rear_R_traffic_emergency_01_component_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (1230 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_emergency_02",
+    "type": "pickup",
+    "subtype": "van",
+    "file": "indian/in_emergency_02.glb",
+    "size_mb": 0.76,
+    "tris": 1180,
+    "materials": 3,
+    "textures": [
+      "1024x1024",
+      "512x512"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Wheel_traffic_emergency_02_Front_L_traffic_emergency_01_component_1_0",
+      "Wheel_traffic_emergency_02_Front_R_traffic_emergency_01_component_1_0",
+      "Wheel_traffic_emergency_02_Rear_L_traffic_emergency_01_component_1_0",
+      "Wheel_traffic_emergency_02_Rear_R_traffic_emergency_01_component_1_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (1180 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_emergency_03",
+    "type": "truck",
+    "subtype": "emergency",
+    "file": "indian/in_emergency_03.glb",
+    "size_mb": 0.83,
+    "tris": 2612,
+    "materials": 3,
+    "textures": [
+      "1024x1024",
+      "512x512"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Wheel_traffic_emergency_03_Front_L_traffic_emergency_01_component_2_0",
+      "Wheel_traffic_emergency_03_Front_R_traffic_emergency_01_component_2_0",
+      "Wheel_traffic_emergency_03_Rear_L_traffic_emergency_01_component_2_0",
+      "Wheel_traffic_emergency_03_Rear_R_traffic_emergency_01_component_2_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (2612 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_ev_01",
+    "type": "hatchback",
+    "subtype": "ev",
+    "file": "indian/in_ev_01.glb",
+    "size_mb": 0.52,
+    "tris": 1102,
+    "materials": 3,
+    "textures": [
+      "1024x1024",
+      "512x512"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Wheel_traffic_ev_01_Front_L_traffic_ev_01_component_0",
+      "Wheel_traffic_ev_01_Front_R_traffic_ev_01_component_0",
+      "Wheel_traffic_ev_01_Rear_L_traffic_ev_01_component_0",
+      "Wheel_traffic_ev_01_Rear_R_traffic_ev_01_component_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (1102 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_ev_02",
+    "type": "suv",
+    "subtype": "ev",
+    "file": "indian/in_ev_02.glb",
+    "size_mb": 0.52,
+    "tris": 1194,
+    "materials": 3,
+    "textures": [
+      "1024x1024",
+      "512x512"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Wheel_traffic_ev_02_Front_L_traffic_ev_01_component_1_0",
+      "Wheel_traffic_ev_02_Front_R_traffic_ev_01_component_1_0",
+      "Wheel_traffic_ev_02_Rear_L_traffic_ev_01_component_1_0",
+      "Wheel_traffic_ev_02_Rear_R_traffic_ev_01_component_1_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (1194 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_hatchback_01",
+    "type": "hatchback",
+    "subtype": "hatchback",
+    "file": "indian/in_hatchback_01.glb",
+    "size_mb": 0.92,
+    "tris": 858,
+    "materials": 3,
+    "textures": [
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Hatchback_01_Wheel_Back_L_Traffic_Vehicle_Wheels_01_0",
+      "Traffic_Hatchback_01_Wheel_Back_R_Traffic_Vehicle_Wheels_01_0",
+      "Traffic_Hatchback_01_Wheel_Front_L_Traffic_Vehicle_Wheels_01_0",
+      "Traffic_Hatchback_01_Wheel_Front_R_Traffic_Vehicle_Wheels_01_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (858 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_hatchback_02",
+    "type": "hatchback",
+    "subtype": "hatchback",
+    "file": "indian/in_hatchback_02.glb",
+    "size_mb": 0.91,
+    "tris": 866,
+    "materials": 3,
+    "textures": [
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Hatchback_02_Wheel_Back_L_Traffic_Vehicle_Wheels_01_1_0",
+      "Traffic_Hatchback_02_Wheel_Back_R_Traffic_Vehicle_Wheels_01_1_0",
+      "Traffic_Hatchback_02_Wheel_Front_L_Traffic_Vehicle_Wheels_01_1_0",
+      "Traffic_Hatchback_02_Wheel_Front_R_Traffic_Vehicle_Wheels_01_1_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (866 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_hatchback_03",
+    "type": "hatchback",
+    "subtype": "hatchback",
+    "file": "indian/in_hatchback_03.glb",
+    "size_mb": 0.91,
+    "tris": 876,
+    "materials": 3,
+    "textures": [
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Hatchback_03_Wheel_Back_L_Traffic_Vehicle_Wheels_01_2_0",
+      "Traffic_Hatchback_03_Wheel_Back_R_Traffic_Vehicle_Wheels_01_2_0",
+      "Traffic_Hatchback_03_Wheel_Front_L_Traffic_Vehicle_Wheels_01_2_0",
+      "Traffic_Hatchback_03_Wheel_Front_R_Traffic_Vehicle_Wheels_01_2_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (876 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_hatchback_04",
+    "type": "hatchback",
+    "subtype": "hatchback",
+    "file": "indian/in_hatchback_04.glb",
+    "size_mb": 0.91,
+    "tris": 872,
+    "materials": 3,
+    "textures": [
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Hatchback_04_Wheel_Back_L_Traffic_Vehicle_Wheels_01_3_0",
+      "Traffic_Hatchback_04_Wheel_Back_R_Traffic_Vehicle_Wheels_01_3_0",
+      "Traffic_Hatchback_04_Wheel_Front_L_Traffic_Vehicle_Wheels_01_3_0",
+      "Traffic_Hatchback_04_Wheel_Front_R_Traffic_Vehicle_Wheels_01_3_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (872 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_luxury_01",
+    "type": "sedan",
+    "subtype": "sedan",
+    "file": "indian/in_luxury_01.glb",
+    "size_mb": 0.76,
+    "tris": 894,
+    "materials": 3,
+    "textures": [
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Luxury_01_Wheel_Back_L_Traffic_Vehicle_Wheels_01_4_0",
+      "Traffic_Luxury_01_Wheel_Back_R_Traffic_Vehicle_Wheels_01_4_0",
+      "Traffic_Luxury_01_Wheel_Front_L_Traffic_Vehicle_Wheels_01_4_0",
+      "Traffic_Luxury_01_Wheel_Front_R_Traffic_Vehicle_Wheels_01_4_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (894 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_luxury_02",
+    "type": "sedan",
+    "subtype": "sedan",
+    "file": "indian/in_luxury_02.glb",
+    "size_mb": 0.75,
+    "tris": 789,
+    "materials": 3,
+    "textures": [
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Luxury_02_Wheel_Back_L_Traffic_Vehicle_Wheels_01_5_0",
+      "Traffic_Luxury_02_Wheel_Back_R_Traffic_Vehicle_Wheels_01_5_0",
+      "Traffic_Luxury_02_Wheel_Front_L_Traffic_Vehicle_Wheels_01_5_0",
+      "Traffic_Luxury_02_Wheel_Front_R_Traffic_Vehicle_Wheels_01_5_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (789 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_luxury_03",
+    "type": "sedan",
+    "subtype": "sedan",
+    "file": "indian/in_luxury_03.glb",
+    "size_mb": 0.76,
+    "tris": 888,
+    "materials": 3,
+    "textures": [
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Luxury_03_Wheel_Back_L_Traffic_Vehicle_Wheels_01_6_0",
+      "Traffic_Luxury_03_Wheel_Back_R_Traffic_Vehicle_Wheels_01_6_0",
+      "Traffic_Luxury_03_Wheel_Front_L_Traffic_Vehicle_Wheels_01_6_0",
+      "Traffic_Luxury_03_Wheel_Front_R_Traffic_Vehicle_Wheels_01_6_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (888 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_luxury_04",
+    "type": "sedan",
+    "subtype": "sedan",
+    "file": "indian/in_luxury_04.glb",
+    "size_mb": 0.76,
+    "tris": 864,
+    "materials": 3,
+    "textures": [
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_Luxury_04_Wheel_Back_L_Traffic_Vehicle_Wheels_01_7_0",
+      "Traffic_Luxury_04_Wheel_Back_R_Traffic_Vehicle_Wheels_01_7_0",
+      "Traffic_Luxury_04_Wheel_Front_L_Traffic_Vehicle_Wheels_01_7_0",
+      "Traffic_Luxury_04_Wheel_Front_R_Traffic_Vehicle_Wheels_01_7_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (864 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_suv_01",
+    "type": "suv",
+    "subtype": "suv",
+    "file": "indian/in_suv_01.glb",
+    "size_mb": 0.88,
+    "tris": 873,
+    "materials": 3,
+    "textures": [
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_SUV_01_Wheel_Back_L_Traffic_Vehicle_Wheels_01_8_0",
+      "Traffic_SUV_01_Wheel_Back_R_Traffic_Vehicle_Wheels_01_8_0",
+      "Traffic_SUV_01_Wheel_Front_L_Traffic_Vehicle_Wheels_01_8_0",
+      "Traffic_SUV_01_Wheel_Front_R_Traffic_Vehicle_Wheels_01_8_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (873 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_suv_02",
+    "type": "suv",
+    "subtype": "suv",
+    "file": "indian/in_suv_02.glb",
+    "size_mb": 1.39,
+    "tris": 874,
+    "materials": 4,
+    "textures": [
+      "2048x2048",
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_SUV_02_Wheel_Back_L_Traffic_Vehicle_Wheels_01_9_0",
+      "Traffic_SUV_02_Wheel_Back_R_Traffic_Vehicle_Wheels_01_9_0",
+      "Traffic_SUV_02_Wheel_Front_L_Traffic_Vehicle_Wheels_01_9_0",
+      "Traffic_SUV_02_Wheel_Front_R_Traffic_Vehicle_Wheels_01_9_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (874 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_suv_03",
+    "type": "suv",
+    "subtype": "suv",
+    "file": "indian/in_suv_03.glb",
+    "size_mb": 1.39,
+    "tris": 854,
+    "materials": 4,
+    "textures": [
+      "2048x2048",
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_SUV_03_Wheel_Back_L_Traffic_Vehicle_Wheels_01_10_0",
+      "Traffic_SUV_03_Wheel_Back_R_Traffic_Vehicle_Wheels_01_10_0",
+      "Traffic_SUV_03_Wheel_Front_L_Traffic_Vehicle_Wheels_01_10_0",
+      "Traffic_SUV_03_Wheel_Front_R_Traffic_Vehicle_Wheels_01_10_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (854 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  },
+  {
+    "id": "in_suv_04",
+    "type": "suv",
+    "subtype": "suv",
+    "file": "indian/in_suv_04.glb",
+    "size_mb": 0.88,
+    "tris": 860,
+    "materials": 3,
+    "textures": [
+      "1024x1024"
+    ],
+    "wheel_nodes": 4,
+    "wheel_names": [
+      "Traffic_SUV_04_Wheel_Back_L_Traffic_Vehicle_Wheels_01_11_0",
+      "Traffic_SUV_04_Wheel_Back_R_Traffic_Vehicle_Wheels_01_11_0",
+      "Traffic_SUV_04_Wheel_Front_L_Traffic_Vehicle_Wheels_01_11_0",
+      "Traffic_SUV_04_Wheel_Front_R_Traffic_Vehicle_Wheels_01_11_0"
+    ],
+    "has_normal": false,
+    "has_mr_tex": false,
+    "has_glass": false,
+    "problems": [
+      "Low poly (860 tris)",
+      "No normal maps",
+      "No metallic/roughness texture",
+      "Opaque/painted glass (no interior visibility)",
+      "Commercial-game rip caveat (verify licence before redistribution)"
+    ],
+    "verdict": "REPLACE"
+  }
+]

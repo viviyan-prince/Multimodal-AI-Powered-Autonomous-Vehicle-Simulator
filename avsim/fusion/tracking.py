@@ -54,11 +54,13 @@ class TrackBank:
             tr.source = source
         return tr
 
-    def match_lidar(self, world_xy, t: float, claimed: set, gate_m: float = 2.5) -> str:
+    def match_lidar(self, world_xy, t: float, claimed: set, gate_m: float = 2.5,
+                    max_age_s: float = float("inf")) -> str:
         """Nearest-neighbour association for LiDAR-only clusters; returns a stable 'L<n>' key."""
         m = np.asarray(world_xy, dtype=float)
         best = None
-        keys = [k for k in self.tracks if k.startswith("L") and k not in claimed]
+        keys = [k for k, tr in self.tracks.items()
+                if k.startswith("L") and k not in claimed and t - tr.last_t <= max_age_s]
         if keys:                                    # vectorised nearest predicted position (first on ties)
             trs = [self.tracks[k] for k in keys]
             pred = np.array([tr.pos for tr in trs]) + np.array([tr.vel for tr in trs]) * \

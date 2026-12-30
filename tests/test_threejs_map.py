@@ -75,7 +75,7 @@ def test_packet_schema_has_no_road_user_fields():
     assert PACKET_KEYS == {"seq", "t", "pose", "lidar", "mode", "driver", "set_kmh", "cmd", "vehicle"}
     # "route" is the driver's navigation request (map legs: segment, lane, end s, exit): map data, not road users or signals
     assert CMD_KEYS == {"turn", "stop", "route"}
-    assert VEHICLE_KEYS == {"ignition", "headlights", "camera", "indicator", "horn", "recording", "gear"}
+    assert VEHICLE_KEYS == {"ignition", "headlights", "camera", "indicator", "horn", "recording", "gear", "wetness"}
 
 
 def test_signal_planner_is_conservative_without_detections():
@@ -112,7 +112,7 @@ def test_camera_only_needs_lidar_confirmation():
     cloud[0] = 20.0 / 50.0                       # one return straight ahead at 20 m
     objs = [{"id": "a", "source": "camera", "x": 6.0, "y": -1.9, "range_m": 6.3, "zone": "IN_PATH", "path_s": 6.0},
             {"id": "b", "source": "camera", "x": 19.0, "y": 0.5, "range_m": 19.0, "zone": "IN_PATH", "path_s": 19.0},
-            {"id": "c", "source": "camera", "x": 45.0, "y": 0.0, "range_m": 45.0, "zone": "IN_PATH", "path_s": 45.0}]
+            {"id": "c", "source": "camera", "x": 55.0, "y": 0.0, "range_m": 55.0, "zone": "IN_PATH", "path_s": 55.0}]
     sc = _confirm_camera_only({"objects": objs, "lead_id": "a"}, cloud)
     assert objs[0]["unconfirmed"] and objs[0]["zone"] == "OTHER"
     assert "unconfirmed" not in objs[1] and "unconfirmed" not in objs[2]   # LiDAR-backed / beyond cross-check range

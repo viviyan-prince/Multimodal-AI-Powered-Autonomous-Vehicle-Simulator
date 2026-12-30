@@ -121,7 +121,10 @@ export interface PlayerCar {
   g: THREE.Group; tilt: THREE.Group; wheel: THREE.Group; hands: THREE.Group;
   wheels: { steer: THREE.Group | null; spin: THREE.Group }[];
   setDoor: (v: number) => void;
-  head: THREE.MeshBasicMaterial; tail: THREE.MeshBasicMaterial; interior: THREE.Object3D[];
+  head: THREE.MeshBasicMaterial; tail: THREE.MeshBasicMaterial;
+  indLeft: THREE.MeshBasicMaterial; indRight: THREE.MeshBasicMaterial;
+  interior: THREE.Object3D[];
+  exteriorOnly: THREE.Object3D[];
   /** canvases for the instrument cluster (drawn by cabin/cluster.ts) and centre display (640x400, drawn by cockpit.ts) */
   cluster: { canvas: HTMLCanvasElement; tex: THREE.CanvasTexture }; centre: { canvas: HTMLCanvasElement; tex: THREE.CanvasTexture };
   /** mirror glass meshes (interior rear-view, left wing, right wing on the door); cockpit.ts assigns render-target maps */
@@ -131,6 +134,7 @@ export interface PlayerCar {
 export function buildCar(paintHex = 0xf28a12): PlayerCar {
   const g = new THREE.Group(), tilt = new THREE.Group(); g.add(tilt);
   const interior: THREE.Object3D[] = [];
+  const exteriorOnly: THREE.Object3D[] = [];
   const std = (c: number, o: Partial<THREE.MeshStandardMaterialParameters> = {}) => new THREE.MeshStandardMaterial({ color: col(c), roughness: 0.6, ...o });
   const paint = new THREE.MeshPhysicalMaterial({ color: col(paintHex), roughness: 0.38, metalness: 0.25, clearcoat: 1,
     clearcoatRoughness: 0.04, side: THREE.DoubleSide, envMapIntensity: 1.1 });
@@ -145,11 +149,12 @@ export function buildCar(paintHex = 0xf28a12): PlayerCar {
   };
   const isDoor = (x: number, k: number, s: number) => s > 0 && x > DX0 && x < DX1 && k < 6;
   const cabin = (x: number) => x > -1.66 && x < 0.98;
-  mesh(loft(0.03, (x, k, s) => !isDoor(x, k, s) && !(cabin(x) && k > 5)), paint);
-  const roof = mesh(grid(8, 12, ROOF), paint); roof.receiveShadow = false;
+  exteriorOnly.push(mesh(loft(0.03, (x, k, s) => !isDoor(x, k, s) && !(cabin(x) && k > 5)), paint));
+  const roof = mesh(grid(8, 12, ROOF), paint); roof.receiveShadow = false; exteriorOnly.push(roof);
   const lin = grid(8, 12, ROOF); lin.translate(0, -0.03, 0); mesh(lin, std(0x3c3c41, { side: THREE.DoubleSide, roughness: 1, map: grain }), tilt, false);
-  mesh(grid(6, 12, WIND), shield, tilt, false); mesh(grid(6, 12, REAR), glass, tilt, false);
-  const L = side(-1), Rr = side(1); mesh(quads([L.front, L.back, Rr.back]), glass, tilt, false);
+  exteriorOnly.push(mesh(grid(6, 12, WIND), shield, tilt, false));
+  exteriorOnly.push(mesh(grid(6, 12, REAR), glass, tilt, false));
+  const L = side(-1), Rr = side(1); exteriorOnly.push(mesh(quads([L.front, L.back, Rr.back]), glass, tilt, false));
 
   const b = new Batch();
   [1, -1].forEach((s) => {
@@ -175,22 +180,28 @@ export function buildCar(paintHex = 0xf28a12): PlayerCar {
 
   // door, hinged at its front edge
   const door = new THREE.Group(); door.position.set(DX1, 0, 0.86); tilt.add(door);
-  mesh(loft(0.03, (x, k, s) => isDoor(x, k, s), DX1, 0.86), paint, door);
-  const gl = quads([Rr.front]); gl.translate(-DX1, 0, -0.86); mesh(gl, glass, door, false);
+  exteriorOnly.push(mesh(loft(0.03, (x, k, s) => isDoor(x, k, s), DX1, 0.86), paint, door));
+  const gl = quads([Rr.front]); gl.translate(-DX1, 0, -0.86); exteriorOnly.push(mesh(gl, glass, door, false));
   const db = new Batch();
   db.add("c", new THREE.BoxGeometry(0.2, 0.028, 0.03), 0xd5d8de, -0.9, 0.8, 0.022);
   db.add("p", new THREE.SphereGeometry(1, 16, 12), 0x15161b, 0.02, 1.0, 0.1, 0, 0, 0, 0.09, 0.075, 0.12);
-  mesh(Batch.geo(db.b.p), vc, door); mesh(Batch.geo(db.b.c), chrome, door, false);
+  exteriorOnly.push(mesh(Batch.geo(db.b.p), vc, door)); exteriorOnly.push(mesh(Batch.geo(db.b.c), chrome, door, false));
   const right = mesh(new THREE.CircleGeometry(1, 28), mglass(), door, false); right.position.set(-0.072, 1.0, 0.1); right.rotation.y = -Math.PI / 2; right.scale.set(0.105, 0.064, 1);
   const setDoor = (v: number) => { door.rotation.y = v * 1.15; };
 
   // lights
   const head = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.35, 1.1), toneMapped: false });
   const tail = new THREE.MeshBasicMaterial({ color: col(0x8e1010), toneMapped: false });
+  const indLeft = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.18, 0.1, 0.02), toneMapped: false });
+  const indRight = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.18, 0.1, 0.02), toneMapped: false });
   [-0.6, 0.6].forEach((z) => {
     const s = new THREE.SphereGeometry(1, 18, 12);
-    const a = mesh(s, head, tilt, false); a.position.set(1.98, 0.665, z); a.scale.set(0.11, 0.055, 0.17);
-    const t = mesh(s, tail, tilt, false); t.position.set(-2.065, 0.85, z); t.scale.set(0.06, 0.05, 0.2);
+    const a = mesh(s, head, tilt, false); a.position.set(1.98, 0.665, z); a.scale.set(0.11, 0.055, 0.17); exteriorOnly.push(a);
+    const t = mesh(s, tail, tilt, false); t.position.set(-2.065, 0.85, z); t.scale.set(0.06, 0.05, 0.2); exteriorOnly.push(t);
+    const indMat = z < 0 ? indLeft : indRight; // car-body space: -z = left, +z = right
+    const sz = Math.sign(z);
+    const fi = mesh(s, indMat, tilt, false); fi.position.set(1.985, 0.60, sz * 0.60); fi.scale.set(0.105, 0.032, 0.14); exteriorOnly.push(fi);
+    const ri = mesh(s, indMat, tilt, false); ri.position.set(-2.07, 0.785, sz * 0.60); ri.scale.set(0.062, 0.032, 0.15); exteriorOnly.push(ri);
   });
   // generic Indian-format number plate (no branding)
   const pl = canvasTex(256, 64, (x) => {
@@ -199,7 +210,7 @@ export function buildCar(paintHex = 0xf28a12): PlayerCar {
   }, true, false);
   [[2.13, 0.4, Math.PI / 2], [-2.125, 0.58, -Math.PI / 2]].forEach((q) => {
     const m = mesh(new THREE.PlaneGeometry(0.44, 0.11), new THREE.MeshStandardMaterial({ map: pl, roughness: 0.5 }), tilt, false);
-    m.position.set(q[0], q[1], 0); m.rotation.y = q[2];
+    m.position.set(q[0], q[1], 0); m.rotation.y = q[2]; exteriorOnly.push(m);
   });
 
   // cabin: dashboard, displays, steering wheel, seats and the driver's arms
@@ -219,6 +230,7 @@ export function buildCar(paintHex = 0xf28a12): PlayerCar {
     mesh(tg, vc, sp); const r = mesh(rg, chrome, sp); if (q[1] < 0) r.rotation.y = Math.PI;
     const arch = mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.34, 28, 1, true, 0, Math.PI), std(0x0b0c10, { side: THREE.DoubleSide }), g, false);
     arch.rotation.order = "ZXY"; arch.rotation.set(Math.PI / 2, Math.PI / 2, 0); arch.position.set(q[0], WR, q[1] * 0.86);
+    exteriorOnly.push(st, arch);
     wheels.push({ steer: n < 2 ? st : null, spin: sp });
   });
   const ao = canvasTex(128, 64, (x) => { x.filter = "blur(7px)"; x.fillStyle = "rgba(0,0,0,.8)"; x.fillRect(14, 12, 100, 40); }, false, false);
@@ -226,5 +238,5 @@ export function buildCar(paintHex = 0xf28a12): PlayerCar {
   am.rotation.x = -Math.PI / 2; am.position.y = 0.03; g.add(am);
   setDoor(0);
   g.traverse((o) => { if ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).material === glass) o.renderOrder = 3; });
-  return { g, tilt, wheel: cab.wheel, hands: cab.hands, wheels, setDoor, head, tail, interior, cluster: cab.cluster, centre: cab.centre, mirrors: { rear, left, right } };
+  return { g, tilt, wheel: cab.wheel, hands: cab.hands, wheels, setDoor, head, tail, indLeft, indRight, interior, exteriorOnly, cluster: cab.cluster, centre: cab.centre, mirrors: { rear, left, right } };
 }

@@ -17,7 +17,7 @@ cd Multimodal-AI-Powered-Autonomous-Vehicle-Simulator
 .\start_simulator.bat
 ```
 
-That is all. The script installs uv and Node.js if they are missing, creates the Python environments, downloads the simulator assets, builds the web page, starts the simulator and opens http://127.0.0.1:8091/three.html. The first run downloads several GB and can take a long time; later runs are quick. After `git pull`, run the same script again. To use another port: `$env:AVSIM_PORT = "8095"`.
+That is all. The script installs uv and Node.js if they are missing, creates the Python environments, downloads the simulator assets, builds the web page, starts the simulator and opens http://127.0.0.1:8091/three.html. The first run downloads several GB and can take a long time; later runs are quick. On later runs, the launcher reuses the setup and web build until their inputs change. The city starts with lightweight traffic models and loads the detailed fleet, Cybercab, and HDR lighting in the background. After `git pull`, run the same script again. To use another port: `$env:AVSIM_PORT = "8095"`. Note: `python -m avsim.server` without `--port` defaults to `8090` (matching the Vite dev proxy in `web/vite.config.ts`).
 
 An NVIDIA GPU is recommended. Without one the simulator runs, but slowly (see [Hardware requirements](#hardware-requirements)).
 
@@ -26,7 +26,25 @@ An NVIDIA GPU is recommended. Without one the simulator runs, but slowly (see [H
 - **Face unlock is optional.** No face model is included, because it holds people's face data. Without one the car starts unlocked. To turn face unlock on, save your own PetalEdge face export as `models/petaledge/face.pxe` (never commit it).
 - **Hand gestures and voice** work out of the box (`models/petaledge/gesture.pe` and `audio.pe` are included). Allow camera and microphone access in the browser. Gestures: ON engages autopilot, OFF is an emergency brake. Voice words: forward, backward, left, right, stop, on, off, happy (blinks the headlights).
 
-### MetaDrive view
+### Three.js controls (`/three.html`)
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| W / ↑ | Accelerate (also disengages autopilot) | Tab | Engage autopilot (engage only; driving keys disengage) |
+| S / ↓ | Brake (also disengages autopilot) | + / − | Autopilot set speed (`10–150 km/h`) |
+| A D / ← → | Steer (also disengages autopilot) | F / V / N / B | Gear: D / R / N / P (at standstill) |
+| Space | Full emergency brake | I | Ignition on / off |
+| Q / E | Left / right turn request or indicator | L | Headlights on / off |
+| H | Horn | X | Controlled stop / resume |
+| C | Toggle interior / exterior 360° camera | Y | Cycle weather (`clear` / `cloudy` / `rain`) |
+| U | Toggle cinematic HUD mode | M | Mute / unmute sound (OFF by default) |
+| R | Start / stop session recording | P | Pause simulation |
+| Backspace | Restart drive | | |
+
+> **Ports:** `start_simulator.bat` defaults to `AVSIM_PORT=8091`. Running `python -m avsim.server` directly defaults to port `8090` (matching `web/vite.config.ts`).  
+> **Voice assistant privacy note:** Destination speech recognition (`face_voice_kit/voice_bot.py`) uses `SpeechRecognition`'s free `recognize_google` endpoint (`en-IN`), which sends short microphone clips to Google over the internet when the destination dialog runs.
+
+### MetaDrive view (legacy `/`)
 
 The simulator above uses pretrained YOLO26s (`models/yolo26s_coco.pt`). The older MetaDrive view (`scripts\run.bat`, or http://127.0.0.1:8091/) is legacy: it needs the fine-tuned `models/best.pt`, which is not included. Its tests are marked `legacy` and are skipped without that file.
 
@@ -113,3 +131,13 @@ tests/            pytest suite: real simulator, real model, no mock data
 reports/          phase reports + generated evaluation JSON
 docs/             architecture proposal, feasibility evidence
 ```
+
+### Three.js perception timing
+
+During a local drive, run `window.__avsim.stats()` in the browser console. Read `cameraFusion.plans` for counts of backend actions, actions with a matching camera frame used in scene fusion, and actions with camera detections submitted to fusion. A matched frame can correctly have zero detections. An older result is never used to register boxes against the current LiDAR scan.
+
+The `appliedPlans` section measures wall-clock age from sensor capture to the physics tick that uses the backend action. It shows the latest tick and first-use p50/p95 over up to 240 distinct plans. The latest sample also records simulated age, freshness, and whether a local guard changed the steering or braking command. Restarting the driving session clears the counters.
+
+For a local comparison, set `$env:AVSIM_THREE_DETECTION_WAIT_MS = "100"` before starting the simulator backend. The accepted range is 0–120 ms and the default is 75 ms. Compare the camera-use counts and first-use p95 on the same route with the same display settings and inference device. Backend wait and total time are available in `window.__avsim.ai().latest?.timing_ms`.
+
+On this RTX 5050 installation the perception worker uses the verified CUDA 12.8 runtime in `.venv/perception-cu128`. The main simulator keeps its pinned runtime. The AI panel reports the active device and the wall-clock age of the matched camera capture. The worker still reports frame-to-frame alignment separately in the reply. Restart the local simulator to start a worker with the updated runtime.

@@ -61,18 +61,19 @@ def point_to_path(path: np.ndarray, pt) -> tuple[float, float]:
     return s_acc + float(t[i]), (1.0 if cross >= 0 else -1.0) * float(d[i])
 
 
-def points_lateral(path: np.ndarray, pts) -> np.ndarray:
+def points_lateral(path: np.ndarray, pts, extend: bool = True, return_station: bool = False):
     """Signed lateral distance (+ = left) of each point to the polyline: point_to_path for many points at once."""
     p, path = np.asarray(pts, dtype=float), np.asarray(path, dtype=float)
     seg = np.diff(path, axis=0)
     L = np.hypot(seg[:, 0], seg[:, 1])
     keep = L >= 1e-6
     if not keep.any():
-        return np.full(len(p), np.inf)
+        return (np.zeros(len(p)), np.full(len(p), np.inf)) if return_station else np.full(len(p), np.inf)
     a, L = path[:-1][keep], L[keep]
     u = seg[keep] / L[:, None]
     lo, hi = np.zeros(len(L)), L.copy()
-    lo[0], hi[-1] = -np.inf, np.inf
+    if extend:
+        lo[0], hi[-1] = -np.inf, np.inf
     d = p[:, None, :] - a[None]
     t = np.clip((d * u).sum(-1), lo, hi)
     rel = d - u * t[..., None]
@@ -80,7 +81,8 @@ def points_lateral(path: np.ndarray, pts) -> np.ndarray:
     i = dist.argmin(1)
     k = np.arange(len(p))
     cross = u[i, 0] * rel[k, i, 1] - u[i, 1] * rel[k, i, 0]
-    return np.where(cross >= 0, 1.0, -1.0) * dist[k, i]
+    lateral = np.where(cross >= 0, 1.0, -1.0) * dist[k, i]
+    return (np.r_[0., np.cumsum(L[:-1])][i] + t[k, i], lateral) if return_station else lateral
 
 
 def offset_polyline(path: np.ndarray, offset_left: float) -> np.ndarray:

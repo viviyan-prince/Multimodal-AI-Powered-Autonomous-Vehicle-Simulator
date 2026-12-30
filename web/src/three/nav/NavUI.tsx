@@ -120,6 +120,10 @@ function NextTurn() {
   if (s.phase === "arrived") return (
     <div className="nav-next arrived"><Arrow m={{ kind: "arrive" } as Maneuver} /><div><div className="nav-next-d">Arrived</div><div className="nav-next-t">{s.dest?.name}</div></div>
       <button className="nav-btn" onClick={() => cmd("cancel_navigation", {}, "nav")}>Done</button></div>);
+  if (s.phase === "pending") return (
+    <div className="nav-next"><Arrow m={{ kind: "arrive" } as Maneuver} /><div>
+      <div className="nav-next-d">Destination saved</div><div className="nav-next-t">{s.dest?.name}</div>
+    </div></div>);
   if (s.phase !== "active" || !s.route) return null;
   const m = s.route.maneuvers[s.nextIdx];
   const yieldTxt = s.backend?.yielding ? s.backend.yield_reason : null;
@@ -135,16 +139,18 @@ function NextTurn() {
   );
 }
 
-function Summary({ big }: { big?: boolean }) {
+function Summary() {
   const s = useNav();
-  if (s.phase !== "active" || !s.route) return null;
+  if (s.phase !== "pending" && s.phase !== "active") return null;
   const ap = getMode() === "AUTOPILOT";
   return (
     <div className="nav-sum">
-      <div><b>{arrival(s.remainingS)}</b><span>arrival</span></div>
-      <div><b>{fmtMin(s.remainingS)}</b><span>{fmtDist(s.remaining)}</span></div>
+      {s.route && <><div><b>{arrival(s.remainingS)}</b><span>arrival</span></div>
+        <div><b>{fmtMin(s.remainingS)}</b><span>{fmtDist(s.remaining)}</span></div></>}
       <div className="nav-sum-btns">
-        {big && !ap && <button className="nav-btn pri" onClick={() => { cmd("autopilot", {}, "nav"); nav.toggleExpanded(false); }}>Autopilot</button>}
+        {!ap && <button className="nav-btn pri" onClick={() => {
+          if (cmd("autopilot", {}, "nav").ok) nav.toggleExpanded(false);
+        }}>Autopilot</button>}
         <button className="nav-btn" title="Change destination" onClick={() => nav.toggleExpanded(true)}>Change</button>
         <button className="nav-btn x" title="Cancel navigation" onClick={() => { cmd("cancel_navigation", {}, "nav"); }}>✕</button>
       </div>
@@ -156,7 +162,7 @@ function Card() {
   const s = useNav();
   return (
     <div className="nav-card">
-      {s.phase === "active" || s.phase === "arrived" ? <NextTurn /> :
+      {s.phase === "pending" || s.phase === "active" || s.phase === "arrived" ? <NextTurn /> :
         <SearchBox onPick={(h) => { go(h.x, h.z, h.name); }} />}
       <div className="nav-mini">
         <MapCanvas follow interactive={false} compact />
@@ -189,10 +195,15 @@ function Overlay() {
               <button className="nav-btn" onClick={() => setPick(null)}>Clear</button>
             </div>
           </div>)}
+        {s.phase === "pending" && !pick && (
+          <div className="nav-route">
+            <div className="nav-route-h">To <b>{s.dest?.name}</b><span>{s.msg}</span></div>
+            <Summary />
+          </div>)}
         {s.phase === "active" && s.route && !pick && (
           <div className="nav-route">
             <div className="nav-route-h">To <b>{s.dest?.name}</b><span>{s.dest?.area}</span></div>
-            <Summary big />
+            <Summary />
             <div className="nav-steps">
               {s.route.maneuvers.slice(Math.max(1, s.nextIdx)).map((m, i) => (
                 <div key={i} className="nav-step"><Arrow m={m} size={20} /><div><div>{m.text}</div><span>{fmtDist(m.at - s.at)}</span></div></div>))}
@@ -218,27 +229,91 @@ export function mountNav(ego: () => Ego, mode: () => string, command: Cmd) {
   createRoot(host).render(<App />);
 }
 
-// ---------------- time of day control (top centre): local time by default, manual hour for testing ----------------
-type TimeApi = { get: () => { hour: number; mode: "auto" | "manual"; night: number }; setManual: (h: number) => void; setAuto: () => void };
+// ---------------- time & environment popover (compact pill opens Time, Weather & Cinematic) ----------------
+type WeatherLabel = "clear" | "cloudy" | "rain";
+type TimeApi = {
+  get: () => { hour: number; mode: "auto" | "manual"; night: number; weather: WeatherLabel; cinematic: boolean; trafficLevel: number; trafficMax: number; soundMuted: boolean };
+  setManual: (h: number) => void;
+  setAuto: () => void;
+  cycleWeather: () => void;
+  setWeather?: (w: WeatherLabel) => void;
+  setTrafficLevel?: (count: number) => void;
+  toggleSound?: () => void;
+  toggleCinematic: () => void;
+};
 const hhmm = (h: number) => `${String(Math.floor(h) % 24).padStart(2, "0")}:${String(Math.floor((h % 1) * 60)).padStart(2, "0")}`;
+const wxName = (w: WeatherLabel) => w.charAt(0).toUpperCase() + w.slice(1);
+function WeatherIcon({ kind }: { kind: WeatherLabel }) {
+  if (kind === "clear") return <span className="tod-wx-ic clear" aria-hidden="true">☀</span>;
+  if (kind === "cloudy") return <span className="tod-wx-ic" aria-hidden="true">☁</span>;
+  return (
+    <span className="tod-wx-ic" aria-hidden="true">
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4.2 9.5h7.6a2.3 2.3 0 0 0 .2-4.6 3.4 3.4 0 0 0-6.5-.9A2.6 2.6 0 0 0 4.2 9.5Z" />
+        <path d="M5.5 11.8l-.6 1.7M8.2 11.8l-.6 1.7M10.9 11.8l-.6 1.7" />
+      </svg>
+    </span>
+  );
+}
 function TimePill({ api }: { api: TimeApi }) {
   const [st, setSt] = useState(api.get()), [open, setOpen] = useState(false), [drag, setDrag] = useState<number | null>(null);
-  useEffect(() => { const id = setInterval(() => setSt(api.get()), 500); return () => clearInterval(id); }, [api]);
+  useEffect(() => {
+    sync();
+    const id = setInterval(() => setSt(api.get()), open ? 250 : 1500);
+    return () => clearInterval(id);
+  }, [api, open]);
+  const sync = () => setSt(api.get());
   const phase = st.hour < 5 || st.hour >= 19.5 ? "Night" : st.hour < 8 ? "Morning" : st.hour < 16 ? "Day" : "Evening";
   return (
     <div className="tod" onKeyDown={(e) => e.stopPropagation()}>
-      <button className="tod-pill" onClick={() => setOpen((o) => !o)} title="Time of day (lighting)">
-        <span className="tod-ic">{st.night > 0.5 ? "☾" : "☀"}</span>{hhmm(st.hour)}<span className="tod-m">{st.mode === "auto" ? "Local time" : "Manual"}</span>
+      <button type="button" className={`tod-pill${open ? " open" : ""}`} onClick={() => setOpen((o) => !o)} aria-expanded={open} title="Time, weather & cinematic view">
+        <span className="tod-ic" aria-hidden="true">{st.night > 0.5 ? "☾" : "☀"}</span>
+        <span>{hhmm(st.hour)}</span>
+        <span className="tod-m">{st.mode === "auto" ? "Local Time" : "Manual"}</span>
       </button>
       {open && (
         <div className="tod-pop">
           <div className="tod-row"><b>{phase}</b><span>{st.mode === "auto" ? "following the system clock" : "manual time (testing)"}</span></div>
           <input type="range" min={0} max={23.99} step={0.25} value={drag ?? st.hour}
-            onChange={(e) => setDrag(Number(e.target.value))} onPointerUp={() => { if (drag != null) { api.setManual(drag); setDrag(null); } }}
-            onKeyUp={(e) => { e.stopPropagation(); if (drag != null) { api.setManual(drag); setDrag(null); } }} />
+            onChange={(e) => setDrag(Number(e.target.value))} onPointerUp={() => { if (drag != null) { api.setManual(drag); setDrag(null); sync(); } }}
+            onKeyUp={(e) => { e.stopPropagation(); if (drag != null) { api.setManual(drag); setDrag(null); sync(); } }} />
           <div className="tod-row tod-btns">
-            {([["Morning", 7], ["Noon", 12.5], ["Evening", 18.2], ["Night", 22]] as const).map(([n, h]) => <button key={n} className="nav-btn" onClick={() => api.setManual(h)}>{n}</button>)}
-            <button className={`nav-btn${st.mode === "auto" ? " pri" : ""}`} onClick={() => api.setAuto()}>Auto</button>
+            {([["Morning", 7], ["Noon", 12.5], ["Evening", 18.2], ["Night", 22]] as const).map(([n, h]) => <button type="button" key={n} className="nav-btn" onClick={() => { api.setManual(h); sync(); }}>{n}</button>)}
+            <button type="button" className={`nav-btn${st.mode === "auto" ? " pri" : ""}`} onClick={() => { api.setAuto(); sync(); }}>Auto</button>
+          </div>
+          <div className="tod-div" />
+          <div className="tod-row tod-between">
+            <b>Weather</b>
+            <span>{wxName(st.weather)} · Y</span>
+          </div>
+          <div className="tod-row tod-btns">
+            {(["clear", "cloudy", "rain"] as const).map((w) => (
+              <button type="button" key={w} className={`nav-btn tod-wx-btn${st.weather === w ? " pri" : ""}`}
+                onClick={() => { if (api.setWeather) api.setWeather(w); else api.cycleWeather(); sync(); }}>
+                <WeatherIcon kind={w} /><span>{wxName(w)}</span>
+              </button>
+            ))}
+          </div>
+          <div className="tod-div" />
+          <div className="tod-row tod-between">
+            <b>Traffic</b>
+            <span>{st.trafficLevel} / {st.trafficMax} vehicles</span>
+          </div>
+          <input type="range" min={0} max={st.trafficMax} step={5} value={st.trafficLevel}
+            onChange={(e) => { api.setTrafficLevel?.(Number(e.target.value)); sync(); }} />
+          <div className="tod-div" />
+          <div className="tod-row tod-between">
+            <b>Controls</b>
+            <div className="tod-btns" style={{ margin: 0 }}>
+              {api.toggleSound && (
+                <button type="button" className={`nav-btn${!st.soundMuted ? " pri" : ""}`} onClick={() => { api.toggleSound!(); sync(); }}>
+                  {st.soundMuted ? "Sound Off" : "Sound On"}
+                </button>
+              )}
+              <button type="button" className={`nav-btn${st.cinematic ? " pri" : ""}`} onClick={() => { api.toggleCinematic(); setOpen(false); sync(); }} title="Toggle cinematic mode (U)">
+                Cinematic
+              </button>
+            </div>
           </div>
         </div>)}
     </div>

@@ -33,11 +33,10 @@ class PerceptionClient:
     def _start(self, device: str) -> None:
         self.device_request = device
         self.out_q = self._ctx.Queue(maxsize=4)
-        self.cmd_q = self._ctx.Queue()
         self.stop_event = self._ctx.Event()
         self.proc = self._ctx.Process(
             target=perception_worker,
-            args=(self.spec, self.out_q, self.cmd_q, self.stop_event, self.model_path, device),
+            args=(self.spec, self.out_q, self.stop_event, self.model_path, device),
             kwargs=dict(conf=self.conf, cpu_threads=self.cpu_threads), daemon=True)
         self.proc.start()
         self.ready = False
@@ -51,6 +50,8 @@ class PerceptionClient:
         t0 = time.time()
         while not self.ready and self.error is None and time.time() - t0 < timeout:
             self.poll(block_s=0.2)
+            if not self.ready and not self.error and not self.proc.is_alive():
+                raise RuntimeError(f"Perception worker exited during startup ({self.proc.exitcode})")
         if self.error:
             raise RuntimeError(self.error)
         if not self.ready:
@@ -68,6 +69,7 @@ class PerceptionClient:
             self.proc.join(timeout=10)
             if self.proc.is_alive():
                 self.proc.terminate()
+                self.proc.join(timeout=2)
             self.proc = None
 
     def close(self) -> None:
@@ -79,8 +81,10 @@ class PerceptionClient:
         self.ring.write(frame, frame_id, sim_time)
 
     def reset_tracker(self) -> None:
-        self.cmd_q.put({"type": "reset_tracker"})
+        self.ring.reset()
         self.latest = None
+        self._times.clear()
+        self._lat_ema = self._e2e_ema = None
 
     def poll(self, block_s: float = 0.0) -> dict | None:
         """Drain the result queue; keep the newest detection result."""
@@ -95,6 +99,8 @@ class PerceptionClient:
                 elif kind == "error":
                     self.error = msg["traceback"]
                 elif kind == "detections":
+                    if msg["generation"] != self.ring.generation:
+                        continue
                     now = time.time()
                     self.latest = msg
                     self._times.append(now)

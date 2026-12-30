@@ -54,6 +54,7 @@ export const sendAudio = (pcm: ArrayBuffer) => {
 };
 export const sendAudioReset = () => send({ type: "audio_reset" });
 export const sendAutopilotState = (engaged: boolean) => send({ type: "autopilot_state", engaged });
+export const sendArrival = (destination?: string) => send({ type: "arrival", destination });
 
 export async function pump() {
   const s = pe.get(), now = performance.now();

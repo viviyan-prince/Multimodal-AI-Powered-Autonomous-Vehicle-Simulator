@@ -44,9 +44,17 @@ export function destCandidates(x: number, z: number, maxD = 30): { lane: Lane; s
   return [...bySeg.values()].sort((a, b) => a.d - b.d).slice(0, 2);
 }
 
+export function destinationLanes(x: number, z: number) {
+  let candidates = destCandidates(x, z);
+  for (const radius of [70, 140, 260]) {
+    if (candidates.length) break;
+    candidates = destCandidates(x, z, radius);
+  }
+  return candidates;
+}
+
 export function planRoute(from: { lane: Lane; s: number }, to: { x: number; z: number; name?: string }): Route | null {
-  let dests = destCandidates(to.x, to.z);
-  for (const r of [70, 140, 260]) if (!dests.length) dests = destCandidates(to.x, to.z, r);   // place inside a block: nearest road
+  const dests = destinationLanes(to.x, to.z);
   if (!dests.length) return null;
   const destOn = new Map(dests.map((d) => [d.lane, d.s]));
   const key = (n: Node) => `${n.lane.id}@${n.s.toFixed(1)}`;
