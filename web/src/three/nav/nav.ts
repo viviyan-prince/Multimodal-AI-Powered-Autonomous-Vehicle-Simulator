@@ -3,12 +3,13 @@
 // (cmd.route = {id, legs}); the backend route follower drives it and reports its state back (reply.nav).
 import { create } from "zustand";
 import { PLACES, DISTRICTS, ROAD_DEFS, districtAt } from "../city/layout";
-import { planRoute, locateOnGraph, routeProgress, type Route } from "./route";
+import { inIntersection } from "../city/network";
+import { destinationLanes, planRoute, locateOnGraph, routeProgress, type Route } from "./route";
 
 export interface BackendNav { state: string; reason: string; yielding: boolean; yield_reason: string | null; route_id: string | null;
-  leg: number; legs: number; dest_m: number | null; missed: number }
+  leg: number; legs: number; dest_m: number | null; missed: number; overtake?: "left" | "right" | "passing" | null }
 export interface NavSnap {
-  phase: "idle" | "active" | "arrived" | "failed";
+  phase: "idle" | "pending" | "active" | "arrived" | "failed";
   route: Route | null; dest: { x: number; z: number; name: string; area: string } | null;
   at: number; remaining: number; remainingS: number; nextIdx: number; off: number;
   backend: BackendNav | null; msg: string; reroutes: number; expanded: boolean;
@@ -55,17 +56,35 @@ const S = useNav;
 let lastReroute = -1e9, offT = 0, hint = 0, missedSeen = 0, arrivedCb: (() => void) | null = null;
 let driverTurn = false;          // driver asked for a junction turn while navigating: the route is paused, then recalculated
 
+function routeOrigin(ego: Ego, recovering: boolean) {
+  if (recovering || inIntersection(ego.x, ego.z)) return null;
+  return locateOnGraph(ego.x, ego.z, ego.h, true);
+}
+
+function startRoute(from: NonNullable<ReturnType<typeof routeOrigin>>, dest: NonNullable<NavSnap["dest"]>): string | null {
+  const route = planRoute(from, dest);
+  if (!route) return "no route to that point";
+  hint = 0; offT = 0; missedSeen = 0; lastReroute = -1e9;
+  S.setState({ phase: "active", route, dest: { ...dest, x: route.dest.x, z: route.dest.z }, at: 0,
+    remaining: route.length, remainingS: route.eta_s, nextIdx: 1, off: 0, backend: null, msg: "", reroutes: 0 });
+  return null;
+}
+
 export const nav = {
   onArrive(cb: () => void) { arrivedCb = cb; },
-  setDestination(x: number, z: number, name: string | undefined, ego: Ego): string | null {
-    const from = locateOnGraph(ego.x, ego.z, ego.h);
-    if (!from) { S.setState({ msg: "Vehicle position not on a mapped lane" }); return "the car is not on a mapped lane"; }
+  setDestination(x: number, z: number, name: string | undefined, ego: Ego, recovering = false): string | null {
     const d = describePoint(x, z);
-    const r = planRoute(from, { x, z, name: name ?? d.name });
-    if (!r) { S.setState({ phase: "failed", msg: "No route found" }); return "no route to that point"; }
-    hint = 0; offT = 0; missedSeen = 0;
-    S.setState({ phase: "active", route: r, dest: { x: r.dest.x, z: r.dest.z, name: name ?? d.name, area: districtAt(x, z).name }, at: 0,
-      remaining: r.length, remainingS: r.eta_s, nextIdx: 1, off: 0, backend: null, msg: "", reroutes: 0 });
+    const dest = { x, z, name: name ?? d.name, area: d.area };
+    const from = routeOrigin(ego, recovering);
+    if (from) {
+      const error = startRoute(from, dest);
+      if (!error) driverTurn = false;
+      return error;
+    }
+    if (!destinationLanes(x, z).length) return "no mapped road near that destination";
+    driverTurn = false;
+    S.setState({ phase: "pending", route: null, dest, at: 0, remaining: 0, remainingS: 0, nextIdx: 1, off: 0,
+      backend: null, msg: "Waiting for a mapped lane to start the route", reroutes: 0 });
     return null;
   },
   cancel() { driverTurn = false; S.setState({ phase: "idle", route: null, dest: null, at: 0, remaining: 0, remainingS: 0, msg: "", backend: null }); },
@@ -88,7 +107,7 @@ export const nav = {
     // Recalculate only once the car is settled in a lane, heading along it: never while it is crossing a junction,
     // mid lane change or angled after a recovery. The new route starts a little ahead, so it never asks for an
     // immediate manoeuvre; the backend then changes lanes only into a traffic-free gap.
-    const loc = locateOnGraph(ego.x, ego.z, ego.h, true);
+    const loc = routeOrigin(ego, false);
     if (!loc) { S.setState({ msg: `Rerouting (${why}): waiting for a clear lane position` }); return; }
     lastReroute = t;
     const from = { lane: loc.lane, s: Math.min(loc.lane.length - 0.5, loc.s + Math.max(4, Math.abs(ego.v) * 1.5)) };
@@ -99,9 +118,16 @@ export const nav = {
   },
   backendReply(b: BackendNav | null | undefined) { if (b) S.setState({ backend: b }); },
   /** per frame (or ~10 Hz): progress, off-route detection, arrival */
-  tick(ego: Ego, dt: number, t: number, autopilot: boolean) {
+  tick(ego: Ego, dt: number, t: number, autopilot: boolean, recovering = false) {
     const s = S.getState();
-    if (s.phase !== "active" || !s.route || driverTurn) return;
+    if (s.phase === "pending" && s.dest) {
+      const from = routeOrigin(ego, recovering);
+      if (!from) return;
+      const error = startRoute(from, s.dest);
+      if (error) S.setState({ phase: "failed", msg: "No route found from this lane" });
+      return;
+    }
+    if (s.phase !== "active" || !s.route || driverTurn || recovering) return;
     const r = s.route, p = routeProgress(r, ego.x, ego.z, hint);
     hint = p.k;
     const at = Math.max(s.at, Math.min(p.at, s.at + 60));            // monotonic (no jumps back at overlaps)
@@ -109,13 +135,13 @@ export const nav = {
     let nextIdx = r.maneuvers.findIndex((m) => m.at > at + 2);
     if (nextIdx < 0) nextIdx = r.maneuvers.length - 1;
     // off route: far from the line for a while (wrong turn / manual driving elsewhere)
-    offT = p.off > 9 ? offT + dt : 0;
     const b = s.backend;
+    offT = p.off > 9 && !(autopilot && b?.route_id === r.id && b.overtake) ? offT + dt : 0;
     const backendOff = autopilot && b && b.route_id === r.id && (b.state === "rerouting" || b.missed > missedSeen);
     if (b && b.route_id === r.id) missedSeen = Math.max(missedSeen, b.missed);
     if (offT > 1.5 || backendOff) { nav.reroute(ego, offT > 1.5 ? "off route" : b?.reason || "lane change not possible", t); return; }
     // arrival: backend stopped at the destination, or (manual) standing near it
-    const arrived = (autopilot && b?.route_id === r.id && b.state === "arrived") || (remaining < 14 && Math.abs(ego.v) < 0.6 && p.off < 6);
+    const arrived = (autopilot && b?.route_id === r.id && b.state === "arrived") || (!autopilot && remaining < 14 && Math.abs(ego.v) < 0.6 && p.off < 6);
     if (arrived) {
       S.setState({ phase: "arrived", at: r.length, remaining: 0, remainingS: 0, msg: `Arrived at ${s.dest?.name ?? "destination"}` });
       arrivedCb?.();

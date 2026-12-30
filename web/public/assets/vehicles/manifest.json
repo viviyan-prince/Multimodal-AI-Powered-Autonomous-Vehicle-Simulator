@@ -1,274 +1,625 @@
 [
  {
-  "id": "unqqkULtRU",
-  "type": "sedan",
-  "file": "sedan_unqqkULtRU.glb",
+  "id": "scania_touring_2026",
+  "type": "bus",
+  "subtype": "coach",
+  "file": "indian/scania_touring_2026.glb",
   "dims": [
-   4.3,
-   1.76,
-   1.5
-  ],
-  "tint": true,
-  "rider": false,
-  "yaw": 0,
-  "title": "Car",
-  "author": "Quaternius",
-  "license": "CC0 1.0",
-  "source": "https://poly.pizza/m/unqqkULtRU"
- },
- {
-  "id": "Cz6yDaUcM9",
-  "type": "sedan",
-  "file": "sedan_Cz6yDaUcM9.glb",
-  "dims": [
-   4.5,
-   1.77,
-   1.45
-  ],
-  "tint": true,
-  "rider": false,
-  "yaw": 0,
-  "title": "Car",
-  "author": "Quaternius",
-  "license": "CC0 1.0",
-  "source": "https://poly.pizza/m/Cz6yDaUcM9"
- },
- {
-  "id": "x43lOScTpN",
-  "type": "sedan",
-  "file": "sedan_x43lOScTpN.glb",
-  "dims": [
-   4.45,
-   1.75,
-   1.5
+   13.7,
+   2.55,
+   3.8
   ],
   "tint": false,
   "rider": false,
+  "builtInRider": false,
   "yaw": 0,
-  "title": "Taxi",
-  "author": "Quaternius",
-  "license": "CC0 1.0",
-  "source": "https://poly.pizza/m/x43lOScTpN"
+  "title": "Scania Touring 2026",
+  "author": "geyges",
+  "license": "Free Standard (Sketchfab)",
+  "source": "https://sketchfab.com/3d-models/scania-touring-2026-24153002d63147b08241d5fa0812478d"
  },
  {
-  "id": "DobtD8JyoW",
-  "type": "hatchback",
-  "file": "hatchback_DobtD8JyoW.glb",
+  "id": "tuktuk_nirmal",
+  "type": "auto_rickshaw",
+  "subtype": "auto_rickshaw",
+  "file": "indian/tuktuk_nirmal.glb",
   "dims": [
-   4.0,
-   1.75,
-   1.45
-  ],
-  "tint": true,
-  "rider": false,
-  "yaw": 0,
-  "title": "Sports Hatchback",
-  "author": "ReppenThe303",
-  "license": "CC-BY 3.0",
-  "source": "https://poly.pizza/m/DobtD8JyoW"
- },
- {
-  "id": "BG0KAhmGDt",
-  "type": "hatchback",
-  "file": "hatchback_BG0KAhmGDt.glb",
-  "dims": [
-   3.8,
-   1.68,
-   1.55
-  ],
-  "tint": true,
-  "rider": false,
-  "yaw": 0,
-  "title": "Car Hatchback",
-  "author": "Kay Lousberg",
-  "license": "CC0 1.0",
-  "source": "https://poly.pizza/m/BG0KAhmGDt"
- },
- {
-  "id": "xsMtZhBkxL",
-  "type": "suv",
-  "file": "suv_xsMtZhBkxL.glb",
-  "dims": [
-   4.6,
-   1.85,
-   1.75
-  ],
-  "tint": true,
-  "rider": false,
-  "yaw": 0,
-  "title": "SUV",
-  "author": "Quaternius",
-  "license": "CC0 1.0",
-  "source": "https://poly.pizza/m/xsMtZhBkxL"
- },
- {
-  "id": "8zk4o6nALW",
-  "type": "suv",
-  "file": "suv_8zk4o6nALW.glb",
-  "dims": [
-   4.7,
-   1.9,
+   2.8,
+   1.48,
    1.85
   ],
   "tint": false,
   "rider": false,
+  "builtInRider": false,
   "yaw": 0,
-  "title": "Range Rover",
-  "author": "IvOfficial",
-  "license": "CC-BY 3.0",
-  "source": "https://poly.pizza/m/8zk4o6nALW"
+  "title": "Indian Auto-Rickshaw (TukTuk)",
+  "author": "Nirmal.Justin",
+  "license": "CC-BY 4.0",
+  "source": "https://sketchfab.com/3d-models/low-poly-autorickshaw-aka-tuktuk-c7c87455ad014b3f9fc8c9fb2d164a61"
  },
  {
-  "id": "8-0nFArehjd",
-  "type": "pickup",
-  "file": "pickup_8-0nFArehjd.glb",
-  "dims": [
-   5.2,
-   1.8,
-   1.8
-  ],
-  "tint": true,
-  "rider": false,
-  "yaw": 0,
-  "title": "Toyota Hilux 97",
-  "author": "Muhammad Reyhan",
-  "license": "CC-BY 3.0",
-  "source": "https://poly.pizza/m/8-0nFArehjd"
- },
- {
-  "id": "4qjS9tFhsJg",
-  "type": "pickup",
-  "file": "pickup_4qjS9tFhsJg.glb",
-  "dims": [
-   5.3,
-   1.8,
-   1.8
-  ],
-  "tint": true,
-  "rider": false,
-  "yaw": 0,
-  "title": "Mitsubishi L200",
-  "author": "Muhammad Reyhan",
-  "license": "CC-BY 3.0",
-  "source": "https://poly.pizza/m/4qjS9tFhsJg"
- },
- {
-  "id": "cXw6oiFtZ8",
+  "id": "indian_cargo_truck_v1",
   "type": "truck",
-  "file": "truck_cXw6oiFtZ8.glb",
-  "dims": [
-   7.2,
-   2.4,
-   3.2
-  ],
-  "tint": true,
-  "rider": false,
-  "yaw": 0,
-  "title": "Truck",
-  "author": "Quaternius",
-  "license": "CC0 1.0",
-  "source": "https://poly.pizza/m/cXw6oiFtZ8"
- },
- {
-  "id": "41Rsh7ds1om",
-  "type": "truck",
-  "file": "truck_41Rsh7ds1om.glb",
-  "dims": [
-   6.8,
-   2.3,
-   3.0
-  ],
-  "tint": true,
-  "rider": false,
-  "yaw": 0,
-  "title": "Truck",
-  "author": "Poly by Google",
-  "license": "CC-BY 3.0",
-  "source": "https://poly.pizza/m/41Rsh7ds1om"
- },
- {
-  "id": "Fy3WI3uXNQ",
-  "type": "truck",
-  "file": "truck_Fy3WI3uXNQ.glb",
+  "subtype": "truck",
+  "file": "indian/indian_cargo_truck_v1.glb",
   "dims": [
    9.5,
    2.5,
+   3.5
+  ],
+  "tint": false,
+  "rider": false,
+  "builtInRider": false,
+  "yaw": 0,
+  "title": "BHARAT-X Heavy Cargo Truck (Original)",
+  "author": "Project original (Blender 5.3.1 procedural scratch build)",
+  "license": "Original project asset (CC0)",
+  "source": "scratch/build_indian_heavy_truck.py"
+ },
+ {
+  "id": "in_bus_01",
+  "type": "bus",
+  "subtype": "city_bus",
+  "file": "indian/in_bus_01.glb",
+  "dims": [
+   8.6,
+   2.55,
+   3.3
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian City Bus 01",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_bus_02",
+  "type": "bus",
+  "subtype": "city_bus",
+  "file": "indian/in_bus_02.glb",
+  "dims": [
+   8.6,
+   2.55,
    3.4
   ],
-  "tint": true,
+  "tint": false,
   "rider": false,
   "yaw": 0,
-  "title": "Cargo Truck",
-  "author": "J-Toastie",
-  "license": "CC-BY 3.0",
-  "source": "https://poly.pizza/m/Fy3WI3uXNQ"
+  "title": "Indian City Bus 02",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
  },
  {
-  "id": "4CPpvEmrMoF",
+  "id": "in_bus_03",
   "type": "bus",
-  "file": "bus_4CPpvEmrMoF.glb",
+  "subtype": "city_bus",
+  "file": "indian/in_bus_03.glb",
   "dims": [
-   11.0,
+   8.8,
    2.55,
-   3.2
+   3.45
   ],
-  "tint": true,
+  "tint": false,
   "rider": false,
   "yaw": 0,
-  "title": "Bus",
-  "author": "Poly by Google",
-  "license": "CC-BY 3.0",
-  "source": "https://poly.pizza/m/4CPpvEmrMoF"
+  "title": "Indian City Bus 03",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
  },
  {
-  "id": "0lBe-ApqJs4",
-  "type": "motorcycle",
-  "file": "motorcycle_0lBe-ApqJs4.glb",
+  "id": "in_rickshaw_01",
+  "type": "auto_rickshaw",
+  "subtype": "auto_rickshaw",
+  "file": "indian/in_rickshaw_01.glb",
   "dims": [
-   2.0,
-   0.75,
-   1.15
+   2.95,
+   1.32,
+   1.98
   ],
-  "tint": true,
-  "rider": true,
+  "tint": false,
+  "rider": false,
+  "builtInRider": true,
   "yaw": 0,
-  "title": "Motorcycle",
-  "author": "jeremy",
-  "license": "CC-BY 3.0",
-  "source": "https://poly.pizza/m/0lBe-ApqJs4"
+  "title": "Indian Auto-Rickshaw 01",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
  },
  {
-  "id": "dse64pqMKAR",
-  "type": "motorcycle",
-  "file": "motorcycle_dse64pqMKAR.glb",
+  "id": "in_rickshaw_02",
+  "type": "auto_rickshaw",
+  "subtype": "auto_rickshaw",
+  "file": "indian/in_rickshaw_02.glb",
   "dims": [
-   2.05,
-   0.75,
-   1.1
+   2.95,
+   1.32,
+   1.98
   ],
-  "tint": true,
-  "rider": true,
+  "tint": false,
+  "rider": false,
+  "builtInRider": true,
   "yaw": 0,
-  "title": "Motorcycle",
-  "author": "Poly by Google",
-  "license": "CC-BY 3.0",
-  "source": "https://poly.pizza/m/dse64pqMKAR"
+  "title": "Indian Auto-Rickshaw 02",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
  },
  {
-  "id": "blGLclvvdEM",
-  "type": "motorcycle",
-  "file": "motorcycle_blGLclvvdEM.glb",
+  "id": "in_rickshaw_03",
+  "type": "auto_rickshaw",
+  "subtype": "cargo_rickshaw",
+  "file": "indian/in_rickshaw_03.glb",
   "dims": [
+   3.08,
+   1.32,
+   1.88
+  ],
+  "tint": false,
+  "rider": false,
+  "builtInRider": false,
+  "yaw": 0,
+  "title": "Indian Cargo Rickshaw 03",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_rickshaw_04",
+  "type": "auto_rickshaw",
+  "subtype": "cargo_rickshaw",
+  "file": "indian/in_rickshaw_04.glb",
+  "dims": [
+   3.08,
+   1.32,
+   2.15
+  ],
+  "tint": false,
+  "rider": false,
+  "builtInRider": false,
+  "yaw": 0,
+  "title": "Indian Cargo Rickshaw 04",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_motorbike_01",
+  "type": "motorcycle",
+  "subtype": "motorcycle",
+  "file": "indian/in_motorbike_01.glb",
+  "dims": [
+   2.04,
+   0.74,
+   1.68
+  ],
+  "tint": false,
+  "rider": false,
+  "builtInRider": true,
+  "yaw": 0,
+  "title": "Hero Splendor Plus (Rider)",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_motorbike_02",
+  "type": "motorcycle",
+  "subtype": "scooter",
+  "file": "indian/in_motorbike_02.glb",
+  "dims": [
+   1.78,
+   0.74,
+   1.54
+  ],
+  "tint": false,
+  "rider": false,
+  "builtInRider": true,
+  "yaw": 0,
+  "title": "Honda Activa 5G (Rider)",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_motorbike_03",
+  "type": "motorcycle",
+  "subtype": "motorcycle",
+  "file": "indian/in_motorbike_03.glb",
+  "dims": [
+   2.02,
+   0.8,
+   1.66
+  ],
+  "tint": false,
+  "rider": false,
+  "builtInRider": true,
+  "yaw": 0,
+  "title": "Royal Enfield Classic (Rider)",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "hdr_motorbike_01",
+  "type": "motorcycle",
+  "subtype": "motorcycle",
+  "file": "indian/hdr_motorbike_01.glb",
+  "dims": [
+   2.02,
+   0.8,
+   1.24
+  ],
+  "tint": false,
+  "rider": true,
+  "builtInRider": false,
+  "yaw": 0,
+  "title": "Royal Enfield Bullet 350",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_truck_01",
+  "type": "truck",
+  "subtype": "truck",
+  "file": "indian/in_truck_01.glb",
+  "dims": [
+   7.4,
+   2.32,
+   3.55
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian Goods Truck 01",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_truck_02",
+  "type": "truck",
+  "subtype": "truck",
+  "file": "indian/in_truck_02.glb",
+  "dims": [
+   8.25,
+   2.55,
+   3.85
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian Goods Carrier 02",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_truck_03",
+  "type": "truck",
+  "subtype": "truck",
+  "file": "indian/in_truck_03.glb",
+  "dims": [
+   8.25,
+   2.55,
+   3.5
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian Goods Truck 03",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_emergency_01",
+  "type": "suv",
+  "subtype": "emergency",
+  "file": "indian/in_emergency_01.glb",
+  "dims": [
+   4.15,
+   1.82,
+   1.92
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian Police Bolero",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_emergency_02",
+  "type": "pickup",
+  "subtype": "van",
+  "file": "indian/in_emergency_02.glb",
+  "dims": [
+   4.1,
+   1.86,
+   2.08
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian Emergency Van",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_emergency_03",
+  "type": "truck",
+  "subtype": "emergency",
+  "file": "indian/in_emergency_03.glb",
+  "dims": [
+   7.0,
+   2.4,
+   2.86
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian Fire Service Truck",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_ev_01",
+  "type": "hatchback",
+  "subtype": "ev",
+  "file": "indian/in_ev_01.glb",
+  "dims": [
+   2.98,
+   1.62,
+   1.64
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "MG Comet EV",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_ev_02",
+  "type": "suv",
+  "subtype": "ev",
+  "file": "indian/in_ev_02.glb",
+  "dims": [
+   3.95,
+   1.78,
+   1.65
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Tata Punch EV",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_hatchback_01",
+  "type": "hatchback",
+  "subtype": "hatchback",
+  "file": "indian/in_hatchback_01.glb",
+  "dims": [
+   3.2,
+   1.6,
+   1.54
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Tata Nano",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_hatchback_02",
+  "type": "hatchback",
+  "subtype": "hatchback",
+  "file": "indian/in_hatchback_02.glb",
+  "dims": [
+   3.62,
+   1.66,
+   1.66
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Maruti Wagon R",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_hatchback_03",
+  "type": "hatchback",
+  "subtype": "hatchback",
+  "file": "indian/in_hatchback_03.glb",
+  "dims": [
+   3.75,
+   1.72,
+   1.52
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian Hatchback 03",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_hatchback_04",
+  "type": "hatchback",
+  "subtype": "hatchback",
+  "file": "indian/in_hatchback_04.glb",
+  "dims": [
+   3.98,
+   1.76,
+   1.54
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian Hatchback 04",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_luxury_01",
+  "type": "sedan",
+  "subtype": "sedan",
+  "file": "indian/in_luxury_01.glb",
+  "dims": [
+   4.68,
+   1.84,
+   1.44
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian Sedan 01",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_luxury_02",
+  "type": "sedan",
+  "subtype": "sedan",
+  "file": "indian/in_luxury_02.glb",
+  "dims": [
+   4.65,
+   1.82,
+   1.44
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian Sedan 02",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_luxury_03",
+  "type": "sedan",
+  "subtype": "sedan",
+  "file": "indian/in_luxury_03.glb",
+  "dims": [
+   4.5,
    1.8,
-   0.7,
-   1.15
+   1.45
   ],
-  "tint": true,
-  "rider": true,
+  "tint": false,
+  "rider": false,
   "yaw": 0,
-  "title": "Vespa",
-  "author": "Jasmine Roberts",
-  "license": "CC-BY 3.0",
-  "source": "https://poly.pizza/m/blGLclvvdEM"
+  "title": "Indian Sedan 03",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_luxury_04",
+  "type": "sedan",
+  "subtype": "sedan",
+  "file": "indian/in_luxury_04.glb",
+  "dims": [
+   4.95,
+   1.88,
+   1.48
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian Luxury Sedan 04",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_suv_01",
+  "type": "suv",
+  "subtype": "suv",
+  "file": "indian/in_suv_01.glb",
+  "dims": [
+   4.45,
+   1.86,
+   1.86
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Mahindra Scorpio",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_suv_02",
+  "type": "suv",
+  "subtype": "suv",
+  "file": "indian/in_suv_02.glb",
+  "dims": [
+   4.4,
+   1.84,
+   1.8
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian SUV 02",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_suv_03",
+  "type": "suv",
+  "subtype": "suv",
+  "file": "indian/in_suv_03.glb",
+  "dims": [
+   4.38,
+   1.84,
+   1.72
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian SUV 03",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
+ },
+ {
+  "id": "in_suv_04",
+  "type": "suv",
+  "subtype": "suv",
+  "file": "indian/in_suv_04.glb",
+  "dims": [
+   4.25,
+   1.84,
+   1.66
+  ],
+  "tint": false,
+  "rider": false,
+  "yaw": 0,
+  "title": "Indian SUV 04",
+  "author": "VillanuevaJonatan32621 / vj32621",
+  "license": "CC-BY 4.0 (VERIFY: commercial-game caveat)",
+  "source": "https://sketchfab.com/3d-models/bus-simulator-india-traffic-cars-a0c72a6277bf4301bb3e5db4ccb194b6"
  }
 ]

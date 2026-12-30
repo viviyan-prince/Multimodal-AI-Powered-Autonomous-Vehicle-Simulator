@@ -8,7 +8,7 @@ import math
 import numpy as np
 import pytest
 
-from avsim.control.recovery import L_CAR, W_CAR, RecoveryPlanner, corners
+from avsim.control.recovery import L_CAR, W_CAR, RecoveryPlanner, arc_poses, corners
 from avsim.sim.threejs_map import ThreeMap
 from test_threejs_map import _grid_map
 
@@ -145,6 +145,17 @@ def test_reverses_away_from_a_vehicle_in_front():
     assert "reverse" in states and rp.state == "done", (states, rp.reason)
 
 
+def test_rechecks_the_forward_exit_after_reversing():
+    rp = RecoveryPlanner(ThreeMap(_grid_map()), WB, MAX_STEER)
+    reverse = arc_poses(-60., 3.5, 0., -1, 0., 2.)
+    forward = arc_poses(-62., 3.5, 0., 1, 0., 10.)
+    rp._set_plan([(-1, reverse), (1, forward)], None, "reversing to make room")
+    lidar = lidar_scan(-62., 3.5, 0., [(-55., 3.5, 0., 2.3, .95)])
+    action, status = rp.step(2., -62., 3.5, 0., 0., "R", lidar, [], None)
+    assert status["state"] == "waiting" and "exit changed" in status["reason"]
+    assert action["gear"] == "R" and action["throttleBrake"] < 0
+
+
 def test_boxed_in_car_stops_and_reports():
     boxes = [(-60.0 + 3.0, 3.5, 0.0, 0.6, 3.0), (-60.0 - 3.0, 3.5, 0.0, 0.6, 3.0), (-60.0, 3.5 + 2.1, 0.0, 3.5, 0.5),
              (-60.0, 3.5 - 2.1, 0.0, 3.5, 0.5)]
@@ -179,3 +190,22 @@ def test_merges_into_a_gap_in_a_dense_stream():
     rp, states, hits, (x, y, h) = run(-60.0, 1.75, math.pi, movers=movers, t_max=60.0)
     assert not hits, (hits, states, rp.reason)
     assert rp.state == "done", (states, rp.reason)
+
+def test_rear_safety_cancels_reverse_and_times_out_without_progress():
+    rp = RecoveryPlanner(ThreeMap(_grid_map()), WB, MAX_STEER)
+    rear_blocked = np.ones(720)
+    rear_blocked[360] = (L_CAR / 2 + .7) / 50.
+    reverse = arc_poses(-60., 3.5, .3, -1, 0., 2.)
+    rp._set_plan([(-1, reverse)], None, "reversing to make room")
+    action, status = rp.step(0., -60., 3.5, .3, 0., "R", rear_blocked, [], None, True)
+    assert status["state"] == "waiting" and "rear safety hold" in status["reason"]
+    assert action["throttleBrake"] == -1 and not rp.plan
+    for t in (1.2, 4., 9., 15.):
+        action, _ = rp.step(t, -60., 3.5, .3, 0., "R", rear_blocked, [], None, True)
+        assert action["gear"] != "R" or action["throttleBrake"] <= 0
+    action, status = rp.step(22.1, -60., 3.5, .3, 0., "R", rear_blocked, [], None, True)
+    assert status["state"] == "blocked" and action["throttleBrake"] < 0
+    action, status = rp.step(23., -60., 3.5, .3, 0., "R", np.ones(720), [], None)
+    assert status["state"] == "blocked" and action["throttleBrake"] < 0
+    rp.reset()
+    assert rp.state == "idle"

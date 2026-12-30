@@ -71,6 +71,16 @@ def test_backs_into_the_empty_junction_and_returns_to_its_lane(x, y, h):
     assert rp.target.heading_theta_at(0) == pytest.approx(0.0) and min(r[1] for r in rows) > x - 10.5
 
 
+def test_short_reverse_opens_a_left_exit_at_a_blocked_junction():
+    parked = [(13.0 + BUS[0] / 2, -4.0, math.pi, BUS), (3.4, -4.85, 0., CAR)]
+    rp, states, hits, rows = run(10.0, -4.7, 0.15, parked, t_max=28.)
+    assert not hits, (hits, states)
+    assert rp.state == "done" and states[:2] == ["reverse", "forward"], (states, rp.reason)
+    assert "turning left" in rows[0][4]
+    assert .8 < 10. - min(row[1] for row in rows) < 2.
+    assert rp.target.id == "EW0+0"
+
+
 def test_waits_for_crossing_traffic_before_backing_into_the_junction():
     crossing = [(5.25, 22.0, -math.pi / 2, CAR, 7.0), (5.25, 40.0, -math.pi / 2, CAR, 7.0)]      # at the car's rear after 4 s / 6 s
     rp, states, hits, rows = run(10.0, -4.0, 0.0, queue(14.5), crossing)

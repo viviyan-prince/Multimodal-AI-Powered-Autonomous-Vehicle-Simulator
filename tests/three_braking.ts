@@ -9,6 +9,12 @@ import { LidarBrake } from "../web/src/three/lidarBrake";
 buildNetwork();
 const sensor = new Lidar();
 const dt = 1 / 60;
+const kerbApproach = new EgoDynamics();
+kerbApproach.reset(19, 5.9, Math.PI + .38);
+const manualKerb = kerbApproach.guardKerb(dt, {steer: -.1, throttleBrake: .5}, false);
+assert.equal(manualKerb.steer, -.1);
+assert.ok(manualKerb.throttleBrake < .5);
+
 for (const kmh of [5, 10, 20, 30, 40, 50, -4, -10, 0]) {
   const monitor = new LidarBrake();
   const car = new EgoDynamics();
@@ -55,7 +61,7 @@ class FakeSocket {
   readyState = 1;
   send() {}
   onmessage!: (event: { data: string }) => void;
-  reply(seq: number) { this.onmessage({ data: JSON.stringify({ type: "ai", seq }) }); }
+  reply(seq: number, perception_age_s = 0) { this.onmessage({ data: JSON.stringify({ type: "ai", seq, perception_age_s }) }); }
 }
 Object.assign(globalThis, { WebSocket: FakeSocket });
 const link = new AILink("ws://test", () => ({}));
@@ -67,8 +73,11 @@ function sendFrame(seq: number) {
     { clone: () => ({}) } as any, null, performance.now() - 600));
 }
 sendFrame(1);
+assert.equal(link.canCapture(), false);
 socket.reply(1);
 assert.ok(link.age() >= 600);
+assert.equal(link.freshControl(1, car.h), false);
+assert.equal(link.canCapture(), true);
 sendFrame(2);
 socket.reply(2);
 socket.reply(1);
@@ -79,6 +88,29 @@ link.reset();
 socket.reply(3);
 assert.equal(link.latest, null);
 assert.equal(link.age(), Infinity);
+assert.ok(link.send({ seq: 5, t: 5, pose: car, mode: "AUTOPILOT" }, new ArrayBuffer(0),
+  { clone: () => ({}) } as any, null, performance.now() - 350));
+socket.reply(5);
+assert.equal(link.rec(5)?.mode, "AUTOPILOT");
+assert.equal(link.freshControl(5.2, car.h), true);
+assert.equal(link.freshControl(5.4, car.h), false);
+assert.equal(link.freshControl(5.2, car.h + .3), false);
+const plan = link.latest!;
+plan.camera_fusion = { frame: "matched", detections: 1, used_for_scene: true,
+  wait_budget_ms: 75, plans: { total: 1, matched_frames: 1, with_detections: 1 } };
+link.recordAppliedPlan(plan, 5.2, true, false);
+link.recordAppliedPlan(plan, 5.26, false, true);
+const applied = link.planMetrics();
+assert.equal(applied.samples, 1, "reused physics plan counted twice");
+assert.equal(applied.firstUseCameraPlans, 1);
+assert.ok(applied.firstUseP50Ms! >= 350, "plan age must start at sensor capture");
+assert.equal(applied.latest?.simAgeMs, 260);
+assert.equal(applied.latest?.overridden, true);
+assert.equal(applied.latest?.fresh, false);
+link.reset();
+assert.equal(link.planMetrics().samples, 0);
+assert.equal(link.planMetrics().latest, null);
+
 
 // A partial packet is not a valid 720-ray scan, and five unique clear scans
 // are required after the invalid packet. Reset drops only the previous drive.
@@ -170,7 +202,7 @@ for (const crossing of [false, true]) {
       scanPose = {x: ego.x, z: ego.z, h: ego.h};
       sensor.scan(ego.x, ego.z, ego.h, [obstacle]);
     }
-    const aeb = assist.update(ego, sensor.cloud, sensor.range, 0, stamp, scanPose);
+    const aeb = assist.update(ego, sensor.cloud, sensor.range, 0, stamp, scanPose, i * dt - stamp);
     if (!aeb && assist.slowCap < 1) slowed = true;
     if (!crossing && i === 0) assert.equal(aeb, false, "distant static car triggered full emergency");
     assert.equal(ego.step(dt, {steer: 0, throttleBrake: aeb ? -1 : assist.slowCap}, [obstacle]), null, "manual staged collision " + crossing + " tick " + i);
@@ -200,8 +232,125 @@ assert.equal(junctionEgoGap(npc, {x: 10, z: 4, h: 0, v: 0, L: 4.24, W: 1.78}, st
       stamp = i * dt; pose = {x: ego.x, z: ego.z, h: ego.h};
       sensor.scan(ego.x, ego.z, ego.h, [box]);
     }
-    assert.equal(assist.update(ego, sensor.cloud, sensor.range, 0, stamp, pose), false, `adjacent passing traffic triggered AEB tick ${i}, ego ${ego.x}, box ${box.x}, gap ${assist.gapM}`);
+    assert.equal(assist.update(ego, sensor.cloud, sensor.range, 0, stamp, pose, i * dt - stamp), false, `adjacent passing traffic triggered AEB tick ${i}, ego ${ego.x}, box ${box.x}, gap ${assist.gapM}`);
     assert.equal(ego.step(dt, {steer: 0, throttleBrake: .03}, [box]), null);
   }
 }
 
+
+// Manual stopping backstop sees full bodies even with missing LiDAR returns.
+// Re-evaluate the actual steering command and moving traffic on each tick.
+for (const side of [false, true]) {
+  const ego = new EgoDynamics();
+  ego.reset(30, -5.25, 0);
+  ego.v = 30 / 3.6;
+  const taxi = { x: ego.x + 11, z: ego.z + (side ? 3.5 : 0),
+    h: Math.PI, v: 15 / 3.6, hl: 2.25, hw: .95, id: 21 };
+  let braked = false;
+  for (let i = 0; i < 100; i++) {
+    // Simulated opposing traffic yields once it reaches the stopped player.
+    if (!side && taxi.x - ego.x < 6) taxi.v = 0;
+    taxi.x -= taxi.v * dt;
+    const requested = { steer: 0, throttleBrake: .2 };
+    braked ||= ego.stoppingConflict(dt, requested, [taxi]);
+    const hit = ego.step(dt, braked ? { ...requested, throttleBrake: -1 } : requested, [taxi]);
+    assert.equal(hit, null, "manual full-body stopping prediction missed the taxi");
+  }
+  assert.equal(braked, !side, "emergency brake must distinguish head-on and adjacent traffic");
+}
+
+// A taxi that clears the straight path can still intersect a turning front corner.
+{
+  const ego = new EgoDynamics();
+  ego.reset(30, -5.25, 0);
+  ego.v = 8;
+  const taxi = { x: 36, z: -3, h: 0, hl: 2.1, hw: .9, id: 22 };
+  assert.equal(ego.stoppingConflict(dt, { steer: 0, throttleBrake: .5 }, [taxi]), false);
+  assert.equal(ego.stoppingConflict(dt, { steer: -1, throttleBrake: .5 }, [taxi]), true);
+}
+
+// At urban approach speed the early envelope sees the stopped truck while
+// there is still room to use partial braking. A closer truck triggers AEB.
+{
+  const ego = new EgoDynamics();
+  ego.reset(30, -5.25, 0);
+  ego.v = 10;
+  const pedal = { steer: 0, throttleBrake: .25 };
+  const truck = { x: ego.x + 14, z: ego.z, h: 0, hl: 3.2, hw: 1.1, id: 23 };
+  assert.equal(ego.stoppingConflict(dt, pedal, [truck]), false);
+  assert.equal(ego.stoppingConflict(dt, pedal, [truck], .45), true);
+  truck.x -= 4;
+  assert.equal(ego.stoppingConflict(dt, pedal, [truck]), true);
+  truck.z += 3.5;
+  assert.equal(ego.stoppingConflict(dt, pedal, [truck], .45), false);
+}
+
+// Crossing bus at a busy junction. Exercise the same simulator brake
+// backstop used for either driver command source, without camera replies.
+{
+  const ego = new EgoDynamics();
+  ego.reset(30, -5.25, 0);
+  ego.v = 11;
+  const bus = { x: 44, z: 5, h: Math.PI / 2, v: 5.5, hl: 5.1, hw: 1.15, id: 24 };
+  let slowed = false;
+  for (let i = 0; i < 330; i++) {
+    bus.z -= bus.v * dt;
+    const pedal = { steer: 0, throttleBrake: .25 };
+    const emergency = ego.stoppingConflict(dt, pedal, [bus]);
+    const approachBrake = !emergency && Math.abs(ego.v) > 2 && ego.stoppingConflict(dt, pedal, [bus], .45);
+    slowed ||= emergency || approachBrake;
+    const command = emergency ? -1 : approachBrake ? -.35 : pedal.throttleBrake;
+    assert.equal(ego.step(dt, { ...pedal, throttleBrake: command }, [bus]), null);
+  }
+  assert.ok(slowed, "crossing bus did not trigger the braking forecast");
+  assert.ok(ego.x > bus.x, "did not proceed when the bus cleared");
+}
+
+// Reported closing-speed combination, staged with a visible 33 m bumper gap.
+// Brake effort must rise with the closure rate even with the pedal held.
+{
+  const ego = new EgoDynamics();
+  ego.reset(30, -5.25, 0);
+  ego.v = 77.7 / 3.6;
+  const lead = { x: ego.x + 37.4, z: ego.z, h: 0, hl: 2.2, hw: .9, v: 27 / 3.6, id: 25 };
+  let strongBrake = false;
+  for (let i = 0; i < 200; i++) {
+    lead.x += lead.v * dt;
+    const requested = { steer: 0, throttleBrake: 1 };
+    const applied = Math.min(requested.throttleBrake, ego.trafficBrake(dt, requested, [lead]));
+    strongBrake ||= applied <= -.65;
+    assert.equal(ego.step(dt, { ...requested, throttleBrake: applied }, [lead]), null, `rear-end hit at tick ${i}`);
+  }
+  assert.ok(strongBrake && ego.v < 77.7 / 3.6);
+}
+
+// Exercise the player car itself rather than a separate mock suspension.
+// Under equal speed and pedal inputs, wet asphalt lengthens the stop.
+{
+  const stop = (wetness: number) => {
+    const ego = new EgoDynamics();
+    ego.reset(30, -5.25, 0);
+    ego.v = 20;
+    ego.wetness = wetness;
+    for (let i = 0; i < 300 && ego.v > 0; i++) {
+      assert.equal(ego.step(dt, { steer: 0, throttleBrake: -1 }, []), null);
+    }
+    assert.equal(ego.v, 0);
+    assert.equal(ego.step(dt, { steer: 0, throttleBrake: -1 }, []), null);
+    assert.equal(ego.v, 0, "braking at a stop must not creep");
+    return ego.x - 30;
+  };
+  const dry = stop(0), rain = stop(1);
+  assert.ok(dry > 19 && dry < 25, `unexpected dry stopping distance: ${dry}`);
+  assert.ok(rain > dry * 1.3 && rain < dry * 1.5, `dry ${dry}, wet ${rain}`);
+  console.log(`Player 72–0 km/h: dry ${dry.toFixed(1)} m, wet ${rain.toFixed(1)} m`);
+
+  const coast = new EgoDynamics(), braking = new EgoDynamics();
+  coast.reset(30, -5.25, 0); braking.reset(30, -5.25, 0);
+  coast.v = braking.v = 18;
+  for (let i = 0; i < 16; i++) {
+    assert.equal(coast.step(dt, { steer: .45, throttleBrake: 0 }, []), null);
+    assert.equal(braking.step(dt, { steer: .45, throttleBrake: -1 }, []), null);
+  }
+  assert.ok(braking.latAcc < coast.latAcc && braking.v < coast.v, "braking and cornering must share grip");
+}

@@ -245,11 +245,18 @@ def test_worker_greets_with_name_pauses_and_toggles_busy(monkeypatch):
     events = []
     sleeps = []
 
+    class DummyCancel:
+        def is_set(self):
+            return False
+
+        def wait(self, timeout):
+            sleeps.append(timeout)
+            return False
+
     monkeypatch.setattr(voice_bot, "_enqueue_speech", lambda text, wait=False, use_edge=True: events.append(("speak", text)))
     monkeypatch.setattr(voice_bot, "_ensure_cached_mp3", lambda text: (Path("x.mp3"), True))
-    monkeypatch.setattr(voice_bot.time, "sleep", lambda s: sleeps.append(s))
 
-    voice_bot._worker("Viviyan Prince", on_busy=lambda b: events.append(("busy", b)))
+    voice_bot._worker("Viviyan Prince", on_busy=lambda b: events.append(("busy", b)), cancel_event=DummyCancel())
     assert events == [
         ("busy", True),
         ("speak", "Welcome to autonomous vehicle, Viviyan Prince."),
@@ -360,3 +367,43 @@ def test_ws_wires_destinations_greeting_and_autopilot_announcements(monkeypatch)
             while json.loads(ws.receive_text())["type"] != "state":
                 pass
             assert ap_calls == [True, False]
+
+
+def test_destination_dialog_does_not_confirm_when_navigation_fails(monkeypatch):
+    spoken = []
+
+    def fail_nav(dest: str) -> bool:
+        return False
+
+    monkeypatch.setattr(voice_bot, "_enqueue_speech", lambda text, wait=False, use_edge=True: spoken.append(text))
+    monkeypatch.setattr(voice_bot, "_listen_once", lambda: ("ok", "can you drop me off at city hospital"))
+    monkeypatch.setattr(voice_bot, "_ensure_speaker", lambda: None)
+    voice_bot._cancel_event.clear()
+
+    voice_bot._destination_dialog(DESTINATIONS, fail_nav)
+    assert spoken[0] == "What is your destination?"
+    assert "Going to" not in " ".join(spoken)
+    assert "couldn't start navigation" in spoken[-1]
+
+
+def test_cancel_greeting_stops_worker_before_speaking(monkeypatch):
+    events = []
+    voice_bot._cancel_event.set()
+    monkeypatch.setattr(voice_bot, "_enqueue_speech", lambda text, wait=False, use_edge=True: events.append(text))
+    try:
+        voice_bot._worker("Viviyan Prince", destinations=DESTINATIONS, on_destination=lambda d: None)
+        assert events == []
+    finally:
+        voice_bot._cancel_event.clear()
+
+
+def test_prune_cache_evicts_oldest_mp3s(monkeypatch, tmp_path):
+    monkeypatch.setattr(voice_bot, "_CACHE_DIR", tmp_path)
+    import os
+    for i in range(4):
+        p = tmp_path / f"f{i}.mp3"
+        p.write_bytes(b"x" * 10)
+        os.utime(p, (1000 + i, 1000 + i))
+    voice_bot._prune_cache(max_files=2, max_bytes=100)
+    remaining = sorted(p.name for p in tmp_path.glob("*.mp3"))
+    assert remaining == ["f2.mp3", "f3.mp3"]

@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { applyAnisotropy } from "./pbr";
 
 export interface BakedPart { geometry: THREE.BufferGeometry; material: THREE.MeshStandardMaterial; area: number }
 export interface BakedWheel {
@@ -20,7 +21,7 @@ const loader = new GLTFLoader();
 
 function isWheelNodeName(name: string): boolean {
   const n = name.toLowerCase();
-  if (!n || n.includes("spare")) return false;
+  if (!n || n.includes("spare") || n.includes("_body_")) return false;
   return /wheel|tire|tyre/.test(n);
 }
 
@@ -48,8 +49,42 @@ function triArea(g: THREE.BufferGeometry) {
 function toStandard(m: THREE.Material): THREE.MeshStandardMaterial {
   const s = (m as THREE.MeshStandardMaterial).isMeshStandardMaterial ? (m as THREE.MeshStandardMaterial).clone()
     : new THREE.MeshStandardMaterial({ color: (m as THREE.MeshBasicMaterial).color ?? 0xffffff, map: (m as THREE.MeshBasicMaterial).map ?? null });
+  if (s.transparent || s.opacity < 0.98) {
+    s.transparent = true;
+    s.depthWrite = false;
+  }
   s.side = THREE.FrontSide;
+  applyAnisotropy(s);
   return s;
+}
+
+/** Load and bake a static rider GLB (oriented facing +x, centred horizontally, bottom at y = 0). */
+export async function loadStaticRider(url: string, targetHeight = 1.24, yawDeg = 0): Promise<BakedPart[]> {
+  const g = await loader.loadAsync(url);
+  const root = g.scene; root.updateMatrixWorld(true);
+  const groups = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[] }>();
+  root.traverse((o) => {
+    const me = o as THREE.Mesh; if (!me.isMesh) return;
+    const mats = Array.isArray(me.material) ? me.material : [me.material];
+    const base = me.geometry.index ? me.geometry.toNonIndexed() : me.geometry.clone();
+    base.applyMatrix4(me.matrixWorld);
+    mats.forEach((m, i) => {
+      if (i > 0) return;
+      const key = m.uuid; if (!groups.has(key)) groups.set(key, { mat: m, geos: [] });
+      groups.get(key)!.geos.push(base);
+    });
+  });
+  const parts = mergeGroups(groups);
+  const bb = new THREE.Box3();
+  for (const p of parts) { p.geometry.computeBoundingBox(); bb.union(p.geometry.boundingBox!); }
+  const sz = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
+  const sc = targetHeight / Math.max(0.01, sz.y);
+  const xf = new THREE.Matrix4()
+    .makeScale(sc, sc, sc)
+    .multiply(new THREE.Matrix4().makeRotationY(Math.PI / 2 + THREE.MathUtils.degToRad(yawDeg)))
+    .multiply(new THREE.Matrix4().makeTranslation(-c.x, -bb.min.y, -c.z));
+  for (const p of parts) { p.geometry.applyMatrix4(xf); p.geometry.computeBoundingBox(); p.geometry.computeBoundingSphere(); p.area = triArea(p.geometry); }
+  return parts;
 }
 
 function mergeGroups(groups: Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[] }>): BakedPart[] {

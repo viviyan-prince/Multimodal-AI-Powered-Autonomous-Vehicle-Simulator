@@ -17,10 +17,11 @@ import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -34,6 +35,15 @@ from avsim.server.threejs_bridge import VEHICLE_COMMANDS, ThreeJsAISession, _jso
 JPEG_QUALITY = 82
 CLIENT_CMDS = {"input", "toggle_autopilot", "set_mode", "set_view", "pause", "restart", "set_speed", "set_gap",
                "set_device"}
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _same_origin_or_local(headers) -> bool:
+    origin = headers.get("origin")
+    if not origin:
+        return True
+    parsed = urlsplit(origin)
+    return parsed.hostname in LOCAL_HOSTS or parsed.netloc == headers.get("host")
 
 
 def _json_default(o):
@@ -195,10 +205,13 @@ def recordings():
 
 @app.get("/api/recordings/{rec_id}/{name}")
 def recording_file(rec_id: str, name: str):
-    if name not in {"annotated.mp4", "telemetry.jsonl", "events.csv", "manifest.json"} or "/" in rec_id or ".." in rec_id:
+    if name not in {"annotated.mp4", "telemetry.jsonl", "events.csv", "manifest.json"}:
         raise HTTPException(404)
-    path = RECORDINGS_DIR / rec_id / name
-    if not path.exists():
+    if any(ch in rec_id for ch in ("/", "\\", "\x00")) or rec_id in ("", ".", "..") or ".." in rec_id:
+        raise HTTPException(404)
+    root = RECORDINGS_DIR.resolve()
+    path = (root / rec_id / name).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
         raise HTTPException(404)
     return FileResponse(path)
 
@@ -213,13 +226,20 @@ async def stop_session():
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    if not _same_origin_or_local(ws.headers):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     hub.clients.add(ws)
     await ws.send_text(dumps({"type": "hello", "status": hub.manager.status, "session": hub.manager.session}))
     try:
         while True:
-            data = json.loads(await ws.receive_text())
-            if data.get("type") in CLIENT_CMDS:
+            try:
+                data = json.loads(await ws.receive_text())
+            except json.JSONDecodeError:
+                await ws.send_text(dumps({"type": "error", "text": "invalid JSON"}))
+                continue
+            if isinstance(data, dict) and data.get("type") in CLIENT_CMDS:
                 hub.manager.send(data)
     except (WebSocketDisconnect, RuntimeError):
         pass
@@ -248,11 +268,7 @@ def three_commands():
     return VEHICLE_COMMANDS
 
 
-@app.post("/api/three/command")
-async def three_command(body: dict):
-    """Relay one vehicle command to the connected simulator and wait for its result.
-    Body: {"command": <name>, "args": {...}}. The browser executes it through the same code path as the
-    keyboard and HUD buttons; safety rules (engage conditions, AEB priority, overrides) still apply."""
+async def _dispatch_three_command(body: dict) -> dict:
     name = body.get("command")
     if name not in VEHICLE_COMMANDS:
         raise HTTPException(400, f"unknown command {name!r}; see GET /api/three/commands")
@@ -272,23 +288,36 @@ async def three_command(body: dict):
         THREE["pending"].pop(cid, None)
 
 
-async def _voice_navigate_and_engage(dest: str) -> None:
+@app.post("/api/three/command")
+async def three_command(body: dict, request: Request):
+    """Relay one vehicle command to the connected simulator and wait for its result.
+    Body: {"command": <name>, "args": {...}}. The browser executes it through the same code path as the
+    keyboard and HUD buttons; safety rules (engage conditions, AEB priority, overrides) still apply."""
+    if not _same_origin_or_local(request.headers):
+        raise HTTPException(403, "cross-origin command rejected")
+    return await _dispatch_three_command(body)
+
+
+async def _voice_navigate_and_engage(dest: str) -> bool:
     """Route to a voice-matched destination and engage autopilot (respects face lock)."""
     if petaledge.refuses("navigate", {"to": dest}) or petaledge.refuses("autopilot", {}):
-        return
+        return False
     if THREE["ws"] is None:
         print("[voice_bot] Cannot navigate: Three.js simulator not connected.", flush=True)
-        return
+        return False
     try:
-        nav_res = await three_command({"command": "navigate", "args": {"to": dest}, "source": "voice_assistant"})
+        nav_res = await _dispatch_three_command({"command": "navigate", "args": {"to": dest}, "source": "voice_assistant"})
         if not nav_res.get("ok"):
             print(f"[voice_bot] Navigation rejected for {dest!r}: {nav_res.get('message')}", flush=True)
-            return
-        ap_res = await three_command({"command": "autopilot", "args": {}, "source": "voice_assistant"})
+            return False
+        ap_res = await _dispatch_three_command({"command": "autopilot", "args": {}, "source": "voice_assistant"})
         if not ap_res.get("ok"):
             print(f"[voice_bot] Autopilot rejected for {dest!r}: {ap_res.get('message')}", flush=True)
+            return False
+        return True
     except Exception as exc:
         print(f"[voice_bot] Voice navigation failed for {dest!r}: {exc}", flush=True)
+        return False
 
 
 petaledge.PE.on_destination = _voice_navigate_and_engage
@@ -332,6 +361,9 @@ async def ws_three(ws: WebSocket):
     {"type":"event", t, level, code, text} adds to the event log; {"type":"record", "on": bool};
     {"type":"command_result", id, ok, message, state} answers a relayed command.
     Server text {"type":"command", id, command, args} relays POST /api/three/command to the simulator."""
+    if not _same_origin_or_local(ws.headers):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     loop = asyncio.get_running_loop()
     sess = None
@@ -341,8 +373,12 @@ async def ws_three(ws: WebSocket):
         async with lock:
             await ws.send_text(text)
     try:
-        hello = json.loads(await ws.receive_text())
-        if hello.get("type") != "hello":
+        try:
+            hello = json.loads(await ws.receive_text())
+        except json.JSONDecodeError:
+            await ws.close(code=1002)
+            return
+        if not isinstance(hello, dict) or hello.get("type") != "hello":
             await ws.close(code=1002)
             return
         old, THREE["session"] = THREE["session"], None
@@ -371,7 +407,13 @@ async def ws_three(ws: WebSocket):
                     reply = {"type": "error", "seq": seq, "text": f"{type(e).__name__}: {e}"}
                 await send(json.dumps(_json_safe(reply), separators=(",", ":")))
             elif msg.get("text"):
-                cmd = json.loads(msg["text"])
+                try:
+                    cmd = json.loads(msg["text"])
+                except json.JSONDecodeError:
+                    await send(dumps({"type": "error", "text": "invalid JSON"}))
+                    continue
+                if not isinstance(cmd, dict):
+                    continue
                 kind = cmd.get("type")
                 if kind == "reset":
                     await loop.run_in_executor(three_pool, sess.reset)

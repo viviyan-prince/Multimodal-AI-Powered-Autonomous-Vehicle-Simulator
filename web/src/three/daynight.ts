@@ -10,7 +10,7 @@ export interface DayNightDeps {
   scene: THREE.Scene; renderer: THREE.WebGLRenderer; sky: Sky; sunLight: THREE.DirectionalLight; hemi: THREE.HemisphereLight;
   fog: THREE.Fog | THREE.FogExp2; lampMat: THREE.MeshBasicMaterial; poolMat: THREE.MeshBasicMaterial; windowMats: THREE.MeshStandardMaterial[];
   signMats: THREE.MeshStandardMaterial[]; lamps: { x: number; z: number; hx: number; hz: number }[];
-  onEnvUpdate?: (elevDeg: number, azRad: number, night: number, golden: number, sunDir: THREE.Vector3) => void;
+  onEnvUpdate?: (elevDeg: number, azRad: number, night: number, golden: number, sunDir: THREE.Vector3) => boolean;
 }
 const C = (h: number) => new THREE.Color(h);
 const lerpC = (a: THREE.Color, b: THREE.Color, t: number, out = new THREE.Color()) => out.copy(a).lerp(b, THREE.MathUtils.clamp(t, 0, 1));
@@ -59,6 +59,7 @@ export class DayNight {
   }
   setAuto() { this.mode = "auto"; this.target = DayNight.clock(); this.onChange?.(this.target, this.mode); }
   get sun() { return this.sunDir; }
+  refreshEnvironment() { this.apply(); }
 
   /** call every frame */
   update(dt: number, egoX: number, egoZ: number) {
@@ -93,8 +94,8 @@ export class DayNight {
     else this.sunDir.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 35), az + Math.PI);
     Object.assign(d.sky.material.uniforms.sunPosition.value, new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - elev), az));
     d.sky.material.uniforms.turbidity.value = 5.2 + golden * 5.0; d.sky.material.uniforms.rayleigh.value = 1.2 + golden * 1.4;
-    if (d.onEnvUpdate) {
-      d.onEnvUpdate(elev, az, this.night, golden, this.sunDir);
+    const hasEnvironment = d.onEnvUpdate?.(elev, az, this.night, golden, this.sunDir);
+    if (hasEnvironment) {
       d.sky.visible = false;
     } else {
       d.sky.visible = elev > -9;
@@ -107,7 +108,7 @@ export class DayNight {
     d.hemi.intensity = 0.24 + 0.50 * day;
     lerpC(NIGHT.hemiSky, lerpC(DAY.hemiSky, DUSK.hemiSky, golden), day, d.hemi.color);
     lerpC(NIGHT.hemiGnd, DAY.hemiGnd, day, d.hemi.groundColor);
-    if (!d.onEnvUpdate) d.scene.environmentIntensity = 0.2 + 0.45 * day;
+    if (!hasEnvironment) d.scene.environmentIntensity = 0.2 + 0.45 * day;
     lerpC(NIGHT.fog, lerpC(DAY.fog, DUSK.fog, golden), day, d.fog.color);
     if ("density" in d.fog) d.fog.density = 0.0026 + 0.0014 * golden + 0.0012 * this.night;
     d.renderer.toneMappingExposure = 0.84 + 0.22 * this.night;
@@ -149,29 +150,34 @@ export class VehicleGlow {
     (this.blink.material as THREE.MeshBasicMaterial).opacity = showNight ? 1.0 : 0.85;
     for (const c of cars) {
       if (!c.visible || Math.abs(c.x - ex) > 180 || Math.abs(c.z - ez) > 180) continue;
-      const one = c.type === "motorcycle", hw = one ? 0 : c.W / 2 - 0.3, size = one ? 0.55 : 0.7;
+      const one = c.type === "motorcycle" || c.type === "auto_rickshaw";
+      const isHeavy = c.type === "bus" || c.type === "truck";
+      const hw = one ? 0 : c.W / 2 - 0.24, rhw = c.type === "motorcycle" ? 0 : c.W / 2 - 0.26, size = c.type === "motorcycle" ? 0.48 : c.type === "auto_rickshaw" ? 0.50 : isHeavy ? 0.72 : 0.58;
+      const ly = isHeavy ? 0.98 : 0.72;
       this.q.setFromEuler(this.e.set(0, c.h, 0));
       const fx = Math.cos(c.h), fz = -Math.sin(c.h), lx = fz, lz = -fx;
       if (showNight) {
         for (const side of one ? [0] : [-1, 1]) {
           this.s.set(size, size * 0.8, size);
-          this.p.set(c.x + fx * (c.L / 2 + 0.05) + lx * side * hw, 0.75, c.z + fz * (c.L / 2 + 0.05) + lz * side * hw);
+          this.p.set(c.x + fx * (c.L / 2 + 0.05) + lx * side * hw, ly, c.z + fz * (c.L / 2 + 0.05) + lz * side * hw);
           this.head.setMatrixAt(nh++, this.m.compose(this.p, this.q, this.s));
+        }
+        for (const side of c.type === "motorcycle" ? [0] : [-1, 1]) {
           this.s.set(size * 0.75, size * 0.6, size * 0.75);
-          this.p.set(c.x - fx * (c.L / 2 + 0.05) + lx * side * hw, 0.85, c.z - fz * (c.L / 2 + 0.05) + lz * side * hw);
+          this.p.set(c.x - fx * (c.L / 2 + 0.05) + lx * side * rhw, ly + 0.08, c.z - fz * (c.L / 2 + 0.05) + lz * side * rhw);
           this.tail.setMatrixAt(nt++, this.m.compose(this.p, this.q, this.s));
         }
       }
       if (c.braking) {
-        for (const side of one ? [0] : [-1, 1]) {
+        for (const side of c.type === "motorcycle" ? [0] : [-1, 1]) {
           this.s.set(size * 0.92, size * 0.72, size * 0.92);
-          this.p.set(c.x - fx * (c.L / 2 + 0.08) + lx * side * hw, 0.85, c.z - fz * (c.L / 2 + 0.08) + lz * side * hw);
+          this.p.set(c.x - fx * (c.L / 2 + 0.08) + lx * side * rhw, ly + 0.08, c.z - fz * (c.L / 2 + 0.08) + lz * side * rhw);
           this.brake.setMatrixAt(nb++, this.m.compose(this.p, this.q, this.s));
         }
       }
       if (c.turnSignal && (((simT + (c.id ?? 0) * 0.37) % 0.68) < 0.34)) {
         const side = c.turnSignal < 0 ? 1 : -1;
-        const bhw = one ? 0.16 : c.W / 2 - 0.18;
+        const bhw = c.type === "motorcycle" ? 0.16 : c.W / 2 - 0.18;
         this.s.set(0.46, 0.42, 0.46);
         this.p.set(c.x + fx * (c.L / 2 + 0.08) + lx * side * bhw, 0.72, c.z + fz * (c.L / 2 + 0.08) + lz * side * bhw);
         this.blink.setMatrixAt(nk++, this.m.compose(this.p, this.q, this.s));

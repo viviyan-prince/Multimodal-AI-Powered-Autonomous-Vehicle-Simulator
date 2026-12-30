@@ -184,6 +184,15 @@ def test_crossing_monitor_detects_fast_perpendicular_vehicle():
 # ---------------------------------------------------------------------------
 # 3. Full swept planned-path corridor replacing single circular arc
 # ---------------------------------------------------------------------------
+def test_path_net_range_detects_current_front_footprint_before_turn():
+    cloud = np.ones(720)
+    cloud[0] = 2. / 50.
+    path = np.array([[0., 0.], [0., 2.], [0., 4.]])
+    assert path_net_range(cloud, path, .97, 50., front_m=2.12) == 0.
+    cloud[0], cloud[360] = 1., 2. / 50.
+    assert path_net_range(cloud, path, .97, 50., front_m=2.12) == 50.
+
+
 def test_path_net_range_full_polyline_rejects_off_path_wall_on_turn():
     # Straight 18 m, then left turn (R = 15 m). At x = 26 m, the turn centreline is already
     # ~2.3 m left (strictly outside half_width = 1.2 m), so a wall at (26, 0) is OFF path.

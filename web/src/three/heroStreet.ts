@@ -5,7 +5,9 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { canvasTex, rnd, setSeed } from "./kit";
-import { WEATHER_TIME, WEATHER_WETNESS } from "./weather";
+import { WEATHER_WETNESS } from "./weather";
+import { buildIndianTree, type TreeSpecies } from "./vegetation";
+import { mountPilotNeem } from "./neemPilot";
 
 export const HERO_X0 = -205;
 export const HERO_X1 = -55;
@@ -642,7 +644,7 @@ export function buildHeroStreet(
       }
 
       for (let dx = s0 + 9; dx < s1 - 5; dx += 18 + rnd() * 3) {
-        addMesh(group, new THREE.PlaneGeometry(0.68, 1.05), drainMat, dx, 0.017, sgn * (HERO_HALF_ROAD - 0.36), 1, 1, 1, -Math.PI / 2, Math.PI / 2, 0, false);
+        addMesh(group, new THREE.PlaneGeometry(1.05, 0.68), drainMat, dx, 0.017, sgn * (HERO_HALF_ROAD - 0.36), 1, 1, 1, -Math.PI / 2, 0, 0, false);
       }
     }
   }
@@ -892,27 +894,6 @@ export function buildHeroStreet(
       addMesh(group, sg, sandMat, (s0 + s1) * 0.5, 0.012, sgn * (HERO_HALF_ROAD - 0.54), 1, 1, 1, -Math.PI / 2, 0, sgn > 0 ? Math.PI : 0, false);
     }
   }
-  // Layered lush neem/rain trees along hero footpath (replaces sparse flat look near foreground)
-  const heroBarkMat = new THREE.MeshStandardMaterial({ color: 0x4b3d2e, roughness: 0.96 });
-  const leafTex = canvasTex(256, 256, (x) => {
-    x.clearRect(0, 0, 256, 256);
-    for (let i = 0; i < 650; i++) {
-      const a = rnd() * 6.28, rr = Math.pow(rnd(), 0.65) * 108, px = 128 + Math.cos(a) * rr, py = 128 + Math.sin(a) * rr * 0.85;
-      const g = (68 + rnd() * 58) | 0; // authentic dusty olive-neem green (not cartoon emerald!)
-      x.save(); x.translate(px, py); x.rotate(rnd() * 6.28);
-      x.fillStyle = `rgb(${(g * 0.72) | 0},${g},${(g * 0.44) | 0})`;
-      x.beginPath(); x.ellipse(0, 0, 7 + rnd() * 5, 3 + rnd() * 2, 0, 0, 7); x.fill(); x.restore();
-    }
-  }, true, false);
-  const heroLeafMat = new THREE.MeshStandardMaterial({ map: leafTex, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.88 });
-  // Gentle breeze sway animated by WEATHER_TIME
-  heroLeafMat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = WEATHER_TIME;
-    shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nuniform float uTime;")
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\n{ vec4 wp = modelMatrix * vec4(transformed, 1.0); float sway = sin(uTime * 1.45 + wp.x * 0.35 + wp.z * 0.28) * 0.085; transformed.x += sway * (0.4 + 0.6 * uv.y); transformed.z += sway * 0.45; }");
-  };
-  heroLeafMat.customProgramCacheKey = () => "hero_leaf_wind_v1";
   // Bus-stop route map / civic ad board panel on the north footpath (blends shelter glass visually, zero collider)
   const stopTex = canvasTex(512, 224, (x, w, h) => {
     x.fillStyle = "#e6e2d8"; x.fillRect(0, 0, w, h);
@@ -931,23 +912,23 @@ export function buildHeroStreet(
   } else {
     addMesh(group, unitBox, stopBoardMat, -168.0, HERO_KERB_H + 1.38, -10.82, 3.6, 1.48, 0.05, 0, 0, 0, false);
   }
-  const addHeroTree = (tx: number, sgn: 1 | -1, sc: number) => {
+  const addHeroTree = (tx: number, sgn: 1 | -1, sc: number, species: TreeSpecies) => {
     const tz = sgn * 9.85;
-    addMesh(group, unitCyl8, heroBarkMat, tx, HERO_KERB_H + 2.3 * sc, tz, 0.22 * sc, 4.6 * sc, 0.22 * sc, (rnd() - 0.5) * 0.08, 0, (rnd() - 0.5) * 0.08);
-    // 3 angled main limbs + 16 soft olive-leaf spray cards
-    for (let b = 0; b < 3; b++) {
-      const ang = (b / 3) * 6.28 + rnd() * 0.6;
-      addMesh(group, unitCyl8, heroBarkMat, tx + Math.cos(ang) * 0.7 * sc, HERO_KERB_H + 4.3 * sc, tz + Math.sin(ang) * 0.7 * sc, 0.09 * sc, 2.2 * sc, 0.09 * sc, Math.sin(ang) * 0.65, 0, -Math.cos(ang) * 0.65);
-    }
-    for (let k = 0; k < 16; k++) {
-      const a = rnd() * 6.28, r = (0.3 + rnd() * 1.9) * sc, h = HERO_KERB_H + (4.2 + rnd() * 2.4) * sc, s = (1.6 + rnd() * 1.1) * sc;
-      addMesh(group, new THREE.PlaneGeometry(s, s * 0.85), heroLeafMat, tx + Math.cos(a) * r, h, tz + Math.sin(a) * r, 1, 1, 1, (rnd() - 0.5) * 1.3, rnd() * 6.28, (rnd() - 0.5) * 0.8, true);
-    }
-    addShadowDecal(tx, tz, 3.8 * sc, 3.4 * sc);
+    group.add(buildIndianTree(species, tx, HERO_KERB_H, tz, sc));
+    addShadowDecal(tx, tz, 4.4 * sc, 4.0 * sc);
   };
-  addHeroTree(-198, -1, 0.95);
-  addHeroTree(-141, 1, 1.02);
-  addHeroTree(-80, -1, 0.92);
+  mountPilotNeem(group, renderer, worldColliders, -207.8, HERO_KERB_H, -9.15, {
+    scale: 1.0,
+    rotY: 0.42,
+    leanX: 0.02,
+    leanZ: 0.015,
+    paintedBand: true,
+  });
+  addHeroTree(-174, 1, 0.92, "gulmohar");
+  addHeroTree(-141, 1, 1.04, "banyan");
+  addHeroTree(-101, 1, 0.95, "palm");
+  addHeroTree(-80, -1, 0.96, "copperpod");
+  addHeroTree(-60, 1, 1.00, "raintree");
 
   // ---------------- 5. TEA STALL, PRODUCE CART, SCULPTED SCOOTERS, BARRICADES & LITTER ----------------
   const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4b32, roughness: 0.9 });

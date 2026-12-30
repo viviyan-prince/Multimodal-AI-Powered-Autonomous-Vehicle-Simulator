@@ -8,6 +8,10 @@ set PYTHONUTF8=1
 if not defined AVSIM_PORT set AVSIM_PORT=8091
 set "PATH=%PATH%;%USERPROFILE%\.local\bin;%ProgramFiles%\nodejs"
 
+if /i not "%~1"=="--setup" if exist ".venv\Scripts\python.exe" (
+  .venv\Scripts\python.exe scripts\startup_cache.py check-setup && goto :web
+)
+
 where uv >nul 2>nul || (
   echo [setup] Installing uv ...
   powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex" || goto :fail
@@ -29,11 +33,16 @@ echo [setup] Simulator assets and model files
 .venv\Scripts\python.exe -m metadrive.pull_asset || goto :fail
 .venv\Scripts\python.exe scripts\check_files.py || goto :fail
 
-echo [setup] Web page
-pushd web
-call npm ci --no-audit --no-fund || (popd & goto :fail)
-call npm run build || (popd & goto :fail)
-popd
+echo [setup] Web dependencies
+.venv\Scripts\python.exe scripts\startup_cache.py check-node || (
+  pushd web
+  call npm ci --no-audit --no-fund || (popd & goto :fail)
+  popd
+)
+.venv\Scripts\python.exe scripts\startup_cache.py mark-setup || goto :fail
+
+:web
+.venv\Scripts\python.exe scripts\startup_cache.py build-web || goto :fail
 
 if /i "%~1"=="--setup" (echo [setup] Done. & exit /b 0)
 

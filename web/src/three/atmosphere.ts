@@ -9,8 +9,56 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { SMAAPass } from "three/examples/jsm/postprocessing/SMAAPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { EGO_LAYER } from "./sensors";
+
+/** Screen-only velocity-proportional motion blur shader (NEVER applied to AICamera or LiDAR).
+ *  Zero blur when stationary (uStrength == 0). Keeps the central Cybercab hero crisp while
+ *  streaking peripheral road/buildings proportionally to actual forward speed in chase/cinematic views. */
+const MotionBlurShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uStrength: { value: 0.0 },
+    uDir: { value: new THREE.Vector2(0.0, 1.0) },
+    uCenter: { value: new THREE.Vector2(0.5, 0.56) },
+    uRadial: { value: 1.0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uStrength;
+    uniform vec2 uDir;
+    uniform vec2 uCenter;
+    uniform float uRadial;
+    varying vec2 vUv;
+    void main() {
+      if (uStrength < 0.001) {
+        gl_FragColor = texture2D(tDiffuse, vUv);
+        return;
+      }
+      vec2 rel = vUv - uCenter;
+      float dist = length(rel);
+      // Keep the tracked hero vehicle sharp in the centre; streak builds gently toward frame edges
+      float edgeMask = smoothstep(0.16, 0.62, dist);
+      vec2 vel = mix(uDir, normalize(rel + vec2(0.0001)), uRadial) * uStrength * edgeMask * 0.014;
+      vec4 acc = texture2D(tDiffuse, vUv) * 0.24;
+      acc += texture2D(tDiffuse, clamp(vUv + vel * 0.35, 0.001, 0.999)) * 0.20;
+      acc += texture2D(tDiffuse, clamp(vUv + vel * 0.72, 0.001, 0.999)) * 0.14;
+      acc += texture2D(tDiffuse, clamp(vUv + vel * 1.10, 0.001, 0.999)) * 0.08;
+      acc += texture2D(tDiffuse, clamp(vUv - vel * 0.35, 0.001, 0.999)) * 0.18;
+      acc += texture2D(tDiffuse, clamp(vUv - vel * 0.75, 0.001, 0.999)) * 0.10;
+      acc += texture2D(tDiffuse, clamp(vUv - vel * 1.15, 0.001, 0.999)) * 0.06;
+      gl_FragColor = acc;
+    }
+  `,
+};
 
 export interface HdriPack {
   bg: THREE.Texture;
@@ -37,8 +85,6 @@ function makeNightSkyTex(): THREE.CanvasTexture {
 }
 
 export class OutdoorAtmosphere {
-  private pmrem: THREE.PMREMGenerator;
-  private rgbe = new RGBELoader();
   private day: HdriPack | null = null;
   private dusk: HdriPack | null = null;
   private nightEnv: THREE.Texture | null = null;
@@ -46,17 +92,17 @@ export class OutdoorAtmosphere {
   private activeSlot: "day" | "dusk" | "night" | null = null;
   ready = false;
 
-  constructor(renderer: THREE.WebGLRenderer, private scene: THREE.Scene) {
-    this.pmrem = new THREE.PMREMGenerator(renderer);
-    this.pmrem.compileEquirectangularShader();
+  constructor(private renderer: THREE.WebGLRenderer, private scene: THREE.Scene) {
     this.nightBg = makeNightSkyTex();
   }
 
   async load(): Promise<void> {
+    const rgbe = new RGBELoader();
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
     const loadOne = async (url: string): Promise<HdriPack> => {
-      const tex = await this.rgbe.loadAsync(url);
+      const tex = await rgbe.loadAsync(url);
       tex.mapping = THREE.EquirectangularReflectionMapping;
-      const env = this.pmrem.fromEquirectangular(tex).texture;
+      const env = pmrem.fromEquirectangular(tex).texture;
       return { bg: tex, env };
     };
     const [day, dusk, night] = await Promise.all([
@@ -64,7 +110,8 @@ export class OutdoorAtmosphere {
       loadOne("/assets/hdri/dusk_sky.hdr").catch(() => null),
       loadOne("/assets/hdri/night_street.hdr").catch(() => null),
     ]);
-    this.day = day;
+    pmrem.dispose();
+    this.day = day ?? dusk;
     this.dusk = dusk ?? day;
     this.nightEnv = night?.env ?? dusk?.env ?? day?.env ?? null;
     this.ready = !!(this.day || this.dusk || this.nightEnv);
@@ -72,8 +119,9 @@ export class OutdoorAtmosphere {
 
   /** Apply matching outdoor HDRI sky + IBL for the current solar elevation (replaces RoomEnvironment). */
   apply(elevDeg: number, azRad: number, nightFrac: number, goldenFrac: number) {
-    if (!this.ready) return;
+    if (!this.ready) return false;
     const slot: "day" | "dusk" | "night" = nightFrac > 0.6 ? "night" : goldenFrac > 0.35 || elevDeg < 12 ? "dusk" : "day";
+    if (slot !== "night" && !(slot === "dusk" ? this.dusk : this.day)) return false;
     if (slot !== this.activeSlot) {
       this.activeSlot = slot;
       if (slot === "night") {
@@ -93,6 +141,7 @@ export class OutdoorAtmosphere {
     this.scene.environmentRotation.set(0, azRad - Math.PI * 0.45, 0);
     // Natural shadow contrast: day IBL fills shadows gently; night stays genuinely dark lit by lamps
     this.scene.environmentIntensity = slot === "night" ? 0.22 : slot === "dusk" ? 0.52 : 0.62;
+    return true;
   }
 }
 
@@ -151,6 +200,7 @@ export interface ScreenPostFx {
   render: () => void;
   setSize: (w: number, h: number, pr: number) => void;
   setNight: (nightFrac: number) => void;
+  setMotion: (speedMps: number, dirX?: number, dirY?: number, isExterior?: boolean) => void;
 }
 
 /** Subtle dash-cam post-processing pipeline (driver/chase screen ONLY — never AI camera).
@@ -192,6 +242,7 @@ export function createPostFx(
     },
     setSize: () => {},
     setNight: () => {},
+    setMotion: () => {},
   };
 
   const renderPass = new RenderPass(scene, camera);
@@ -242,6 +293,11 @@ export function createPostFx(
     composer.addPass(smaa);
   }
 
+  // Screen-only velocity-based motion blur pass (bypassed completely at rest for zero FPS cost; never on AI camera!)
+  const motionPass = new ShaderPass(MotionBlurShader);
+  motionPass.enabled = false;
+  composer.addPass(motionPass);
+
   // OutputPass strictly last (handles active toneMapping + exposure + sRGB encoding)
   const outPass = new OutputPass();
   composer.addPass(outPass);
@@ -260,6 +316,17 @@ export function createPostFx(
     bloom.strength = 0.07 + nightFrac * 0.06;
     bloom.threshold = 1.6 - nightFrac * 0.15;
     if (gtao) gtao.blendIntensity = 0.46 - nightFrac * 0.18;
+  };
+  fx.setMotion = (speedMps: number, dirX = 0, dirY = 1, isExterior = true) => {
+    const sp = Math.abs(speedMps);
+    // Gradual ramp starting above 3.5 m/s (~12.6 km/h), gentle subtle cinematic peak at ~35 m/s (126 km/h)
+    const raw = THREE.MathUtils.clamp((sp - 3.5) / 30.0, 0.0, 1.0);
+    const strength = raw * raw * (isExterior ? 1.0 : 0.45);
+    motionPass.enabled = strength > 0.001;
+    motionPass.uniforms.uStrength.value = strength;
+    motionPass.uniforms.uDir.value.set(dirX, dirY);
+    motionPass.uniforms.uRadial.value = isExterior ? 0.82 : 1.0;
+    motionPass.uniforms.uCenter.value.set(0.5, isExterior ? 0.56 : 0.48);
   };
   return fx;
 }

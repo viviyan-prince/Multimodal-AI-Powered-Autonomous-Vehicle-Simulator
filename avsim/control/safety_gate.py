@@ -564,17 +564,6 @@ class SurroundSafetyGate:
         self.zones = zones
         return zones
 
-    def _edge_clearance(self, px: float, py: float, zone: str) -> float:
-        if zone == "FRONT":
-            return max(0.0, px - self.ego_half_len)
-        if zone == "REAR":
-            return max(0.0, -px - self.ego_half_len)
-        if zone in ("LEFT", "RIGHT"):
-            return max(0.0, abs(py) - self.ego_half_wid)
-        dx = max(0.0, abs(px) - self.ego_half_len)
-        dy = max(0.0, abs(py) - self.ego_half_wid)
-        return math.hypot(dx, dy)
-
     def check_route_maneuver(self, maneuver: str, ego_speed_mps: float = 0.0) -> GateDecision:
         """Immediate body-clearance gate layered on top of mapped right-of-way
         and existing dynamic target-lane gap checks. Broad diagnostic zones

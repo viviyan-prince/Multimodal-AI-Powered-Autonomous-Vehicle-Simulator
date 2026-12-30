@@ -2,6 +2,7 @@
 // Everything is merged into Batch meshes (one draw call per material and tile). Units: metres, x east, z south.
 import * as THREE from "three";
 import { Batch, SHOP_COLS, SHOP_ROWS, rnd, type FacadeKind } from "../kit";
+import { registerNeemTree } from "../neemPilot";
 import type { Collider } from "./network";
 
 export const KERB_H = 0.15;
@@ -104,31 +105,17 @@ export class Grid {
   }
 }
 
-// ---------------- vegetation & furniture ----------------
-export const TREE_TINTS = [0xffffff, 0xeef5dd, 0xdfeac8, 0xf4f0d6, 0xd2e6b8, 0xc8dca8];
-export function tree(b: Batch, x: number, z: number, opts: { pit?: boolean; scale?: number; kind?: "round" | "palm" | "tall" } = {}) {
-  const sc = opts.scale ?? 1, kind = opts.kind ?? "round", base = opts.pit === false ? 0.01 : KERB_H;
-  if (opts.pit !== false) quadXZ(b, "paint", 0x3f3226, x - 0.6, z - 0.6, x + 0.6, z + 0.6, KERB_H + 0.006);
-  const tint = TREE_TINTS[Math.floor(rnd() * TREE_TINTS.length)];
-  if (kind === "palm") {
-    const h = (7 + rnd() * 4) * sc;
-    b.add("bark", CYL8, 0xffffff, x, base + h / 2, z, 0, 0, (rnd() - 0.5) * 0.08, 0.16, h, 0.16);
-    for (let k = 0; k < 7; k++) { const a = (k / 7) * 6.28 + rnd() * 0.4; b.add("leaf", CARD, tint, x + Math.cos(a) * 1.4, base + h - 0.3, z + Math.sin(a) * 1.4, -0.9, -a + Math.PI / 2, 0, 1.3, 3.6, 1); }
-    return;
-  }
-  const h = (kind === "tall" ? 9 + rnd() * 4 : 5 + rnd() * 3) * sc;
-  b.add("bark", CYL8, 0xffffff, x, base + h * 0.275, z, 0, 0, 0, 0.13 * sc + 0.05, h * 0.55, 0.13 * sc + 0.05);
-  const n = kind === "tall" ? 5 : 3 + Math.floor(rnd() * 3);
-  for (let k = 0; k < n; k++) {
-    const a = rnd() * 6.28, r = k === 0 ? 0 : (0.7 + rnd() * 0.9) * sc, cy = base + h * (k === 0 ? 0.86 : 0.58 + rnd() * 0.25);
-    const s = ((k === 0 ? 2.8 : 2.0) + rnd() * 1.2) * sc * (kind === "tall" ? 0.8 : 1), cx = x + Math.cos(a) * r, cz = z + Math.sin(a) * r, r0 = rnd() * 3;
-    for (let q = 0; q < 2; q++) b.add("leaf", CARD, tint, cx, cy, cz, 0, r0 + (q * Math.PI) / 2, 0, s, s * (kind === "tall" ? 1.3 : 0.85), 1);
-    b.add("leaf", CARD, tint, cx, cy + 0.15, cz, -Math.PI / 2 + (rnd() - 0.5) * 0.5, 0, r0, s * 0.9, s * 0.9, 1);
-  }
+// Legacy procedural trees/bushes replaced completely by the GPU-instanced 3D Neem forest (neemPilot.ts).
+export function tree(_b: Batch, x: number, z: number, opts: { pit?: boolean; scale?: number; kind?: "round" | "palm" | "tall" } = {}) {
+  registerNeemTree(x, opts.pit === false ? 0.01 : KERB_H, z, {
+    scale: opts.scale ?? (0.86 + rnd() * 0.28),
+    hasPit: opts.pit !== false,
+    paintedBand: opts.pit !== false && rnd() < 0.45,
+  });
 }
-export function bush(b: Batch, x: number, z: number, s = 1) {
-  const tint = TREE_TINTS[Math.floor(rnd() * TREE_TINTS.length)];
-  for (let q = 0; q < 2; q++) b.add("leaf", CARD, tint, x, 0.5 * s, z, 0, q * Math.PI / 2 + rnd(), 0, 1.6 * s, 1.1 * s, 1);
+export function bush(_b: Batch, x: number, z: number, s = 1) {
+  // Grounded compact neem sapling instead of floating legacy flat blob card
+  registerNeemTree(x, 0.01, z, { scale: Math.max(0.42, Math.min(0.68, 0.42 * s)), hasPit: false });
 }
 export function busShelter(b: Batch, x: number, z: number, face: number) {
   const f = new Frame(b, x, z, face);
@@ -306,7 +293,7 @@ export function house(b: Batch, cx: number, cz: number, F: number, D: number, an
   f.box("plaster", 0xcfc8ba, 0, 0, zc + hd / 2 + 1.0, hw * 0.4, 0.25, 2.0);
   f.box("plaster", tint, 0, 2.6, zc + hd / 2 + 1.0, hw * 0.45, 0.15, 2.2);
   compound(f, F - 0.4, D - 0.4, pick([0xe9e4da, 0xd8cfbf, tint, 0xbfc5c9]), 1.4, 3.2);
-  if (rnd() < 0.7) { const [tx, tz] = f.w((rnd() - 0.5) * (F - 4), D / 2 - 2.5); tree(b, tx, tz, { pit: false, scale: 0.8 + rnd() * 0.3, kind: rnd() < 0.25 ? "palm" : "round" }); }
+  if (rnd() < 0.7) { const [tx, tz] = f.w((rnd() - 0.5) * (F - 4), D / 2 - 2.5); registerNeemTree(tx, 0.01, tz, { scale: 0.8 + rnd() * 0.3, hasPit: false }); }
   if (rnd() < 0.35) { const [px, pz] = f.w(hw / 2 - 1.2, D / 2 - 3.5); parkedCar(b, px, pz, ang, colliders); }
   colliders.push(colliderOf(...(f.w(0, zc) as [number, number]), hw, hd, ang, H + 1));
 }

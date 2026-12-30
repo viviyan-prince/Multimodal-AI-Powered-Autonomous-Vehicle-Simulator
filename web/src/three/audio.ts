@@ -12,6 +12,7 @@ export interface AudioFrameInput {
   nearestTrafficDist: number;
   nearestTrafficSpeed: number;
   ignition: boolean;
+  evMode?: boolean;
 }
 
 export class SimAudio {
@@ -28,7 +29,7 @@ export class SimAudio {
   private cityGain: GainNode | null = null;
   private trafficGain: GainNode | null = null;
   private prevInd = false;
-  muted = false;
+  muted = true;
   unlocked = false;
 
   unlock() {
@@ -109,8 +110,32 @@ export class SimAudio {
 
   toggleMute(): boolean {
     this.muted = !this.muted;
-    if (this.master && this.ctx) this.master.gain.setTargetAtTime(this.muted ? 0 : 0.42, this.ctx.currentTime, 0.04);
+    if (this.muted && this.master && this.ctx) this.master.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
+    else if (!this.muted) {
+      this.unlock();
+      if (this.master && this.ctx) this.master.gain.setTargetAtTime(0.42, this.ctx.currentTime, 0.04);
+    }
     return this.muted;
+  }
+
+  horn(seconds = 0.6) {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx || !this.master) return;
+    const t0 = this.ctx.currentTime;
+    const g = this.ctx.createGain();
+    g.gain.value = 0;
+    g.connect(this.master);
+    g.gain.setTargetAtTime(0.32, t0, 0.01);
+    g.gain.setTargetAtTime(0, t0 + seconds, 0.03);
+    for (const f of [415, 494]) {
+      const o = this.ctx.createOscillator();
+      o.type = "sawtooth";
+      o.frequency.value = f;
+      o.connect(g);
+      o.start(t0);
+      o.stop(t0 + seconds + 0.15);
+    }
   }
 
   private clickIndicator(on: boolean) {
@@ -153,11 +178,25 @@ export class SimAudio {
     const rpm = f.ignition ? 820 + ratio * 4200 + f.throttle * 750 : 0;
 
     if (this.engOsc1 && this.engOsc2 && this.engFilter && this.engGain) {
-      const f0 = Math.max(36, rpm / 26);
-      this.engOsc1.frequency.setTargetAtTime(f0, t, 0.06);
-      this.engOsc2.frequency.setTargetAtTime(f0 * 1.98, t, 0.06);
-      this.engFilter.frequency.setTargetAtTime(220 + rpm * 0.14 + f.throttle * 360, t, 0.07);
-      this.engGain.gain.setTargetAtTime(f.ignition ? 0.055 + f.throttle * 0.075 : 0, t, 0.08);
+      if (f.evMode) {
+        // Electric drive inverter hum: smooth pitch proportional to speed & load, no combustion gear shifts
+        const fBase = 75 + kmh * 4.4;
+        const active = f.ignition && (kmh > 0.4 || f.throttle > 0.05);
+        this.engOsc1.type = "sine";
+        this.engOsc2.type = "triangle";
+        this.engOsc1.frequency.setTargetAtTime(fBase, t, 0.06);
+        this.engOsc2.frequency.setTargetAtTime(fBase * 2.02, t, 0.06);
+        this.engFilter.frequency.setTargetAtTime(360 + kmh * 14 + f.throttle * 420, t, 0.07);
+        this.engGain.gain.setTargetAtTime(active ? 0.018 + Math.min(1, kmh / 90) * 0.022 + f.throttle * 0.028 : 0, t, 0.08);
+      } else {
+        this.engOsc1.type = "sawtooth";
+        this.engOsc2.type = "triangle";
+        const f0 = Math.max(36, rpm / 26);
+        this.engOsc1.frequency.setTargetAtTime(f0, t, 0.06);
+        this.engOsc2.frequency.setTargetAtTime(f0 * 1.98, t, 0.06);
+        this.engFilter.frequency.setTargetAtTime(220 + rpm * 0.14 + f.throttle * 360, t, 0.07);
+        this.engGain.gain.setTargetAtTime(f.ignition ? 0.055 + f.throttle * 0.075 : 0, t, 0.08);
+      }
     }
 
     if (this.tyreFilter && this.tyreGain) {

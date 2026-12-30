@@ -39,3 +39,14 @@ models/petaledge/*
 certs/
 face_voice_kit/.voice_cache/
 reference/
+
+# Non-CC / restricted local assets (never commit to a public repo)
+web/public/assets/models/Cybercab/
+web/public/assets/vehicles/indian/
+
+# Generated visual verification screenshots and videos (large local artifacts)
+reports/visual/
+
+# Archived unused / legacy / one-off files kept locally
+_archive_unwanted/
+

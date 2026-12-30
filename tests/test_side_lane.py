@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from avsim.control.decision import DecisionEngine, DecisionParams
+from avsim.eval.scenario_suite import advance_ego
 from avsim.fusion.camera_model import CameraModel
 from avsim.fusion.path import planned_lane_path, point_to_path, points_lateral
 from avsim.fusion.scene import IN_PATH
@@ -51,6 +52,33 @@ def detection(x, y, h, box, tid):
     if x2 - x1 < 12:
         return None
     return {"class": "bus" if L > 6 else "car", "category": "VEHICLE", "confidence": 0.7, "track_id": tid, "bbox": [x1, y1, x2, y2]}
+
+
+def test_measured_track_survives_camera_gaps_and_expires_its_label():
+    fusion = tb.make_fusion()
+    city = ThreeMap(_grid_map())
+    for tick in range(15):
+        t = tick * .05
+        x, y = -100 + 6 * t, EGO_LANE
+        seg, lane, _, _ = city.locate((x, y), 0.)
+        agent = EgoAgent(x, -y, 0., 6., Navigation(seg, lane), 35., 2.64)
+        lg = LaneGeometry(agent)
+        box = (-85 + 4 * t, y, 0., CAR)
+        cloud = scan(x, y, 0., [box]) if tick != 13 else np.ones(720)
+        dets = [detection(x, y, 0., box, 1)] if tick in (0, 2, 12) else []
+        scene = fusion.update(dets, cloud, CAM, lg, 6., planned_lane_path(lg, 30.), t)
+        if tick == 13:
+            assert not scene["objects"]
+            continue
+        obj, = scene["objects"]
+        if tick == 0:
+            key = obj["id"]
+        assert obj["id"] == key and obj["zone"] == IN_PATH
+        assert obj["class"] == ("car" if tick < 10 or tick == 12 else None)
+        if not dets:
+            assert obj["source"] == "lidar" and obj["bbox"] is None
+        if tick == 8:
+            assert obj["speed_mps"] == pytest.approx(4., abs=1.)
 
 
 def drive(vehicles, v=8.0, off=0.0, head=0.0, camera=True, seconds=8.0, dt=0.1):
@@ -103,7 +131,14 @@ def test_points_lateral_equals_point_to_path():
 def test_vehicle_in_the_path_still_triggers_emergency_braking(camera, across):
     rows = drive([(-50, EGO_LANE + across, 0.0, CAR, 0, 0)], camera=camera)
     first = next(r for r in rows if r["aeb"])
-    assert first["gap"] > 12.0 and first["thr"] == -1.0           # 8 m/s needs about 6 m at 5 m/s^2
+    assert first["thr"] == -1.0
+    # Compare the measured bumper gap with the simulated stop, including
+    # brake actuator lag and one 50 ms control interval of travel.
+    x, y, h, speed, steer, acc, gear = .05 * 8., 0., 0., 8., 0., 0., "D"
+    for _ in range(40):
+        x, y, h, speed, steer, acc, gear = advance_ego(x, y, h, speed, steer, acc, gear, "D", 0., first["thr"])
+    assert speed == pytest.approx(0., abs=.01)
+    assert x < first["gap"]
 
 
 @pytest.mark.parametrize("camera", [True, False])

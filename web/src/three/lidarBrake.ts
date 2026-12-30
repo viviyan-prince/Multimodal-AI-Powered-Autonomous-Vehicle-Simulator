@@ -2,21 +2,21 @@
 // and while the WebSocket is offline. Ranges are normalized, ray zero is forward.
 import { WB } from "./petalCar";
 
-type Pose = { v: number; steer: number; gear: string; L: number; W: number; acc?: number; maxSteer?: number; x?: number; z?: number; h?: number };
+type Pose = { v: number; steer: number; gear: string; L: number; W: number; acc?: number; maxSteer?: number; wheelbase?: number; grip?: number; lateralGrip?: number; x?: number; z?: number; h?: number };
 type ScanPose = { x: number; z: number; h: number };
 type Return = { x: number; y: number; vx: number; vy: number };
 type Cluster = { x: number; y: number; size: number; rays: number[]; minX: number; maxX: number; minY: number; maxY: number };
 type ScanHistory = { t: number; groups: Cluster[] };
 
-export function emergencyDistance(speed: number, acceleration = 0): number {
-  return .30 + .16 * speed + speed * speed / 18 + Math.max(0, acceleration) * (.014 + speed / 80);
+export function emergencyDistance(speed: number, acceleration = 0, grip = 1): number {
+  return .30 + .16 * speed + speed * speed / (18 * grip) + Math.max(0, acceleration) * (.014 + speed / 80);
 }
-export function slowdownCap(speed: number, gap: number): number {
+export function slowdownCap(speed: number, gap: number, grip = 1): number {
   if (!Number.isFinite(gap)) return 1;
   const available = Math.max(.01, gap - .30 - .22 * speed);
-  const safeSpeed = Math.sqrt(6 * available);
+  const safeSpeed = Math.sqrt(6 * grip * available);
   if (speed < safeSpeed) return Math.min(.4, Math.max(.015, .4 * (safeSpeed - speed)));
-  return -Math.min(.85, Math.max(.08, speed * speed / (18 * available)));
+  return -Math.min(.85, Math.max(.08, speed * speed / (18 * grip * available)));
 }
 
 // Keep braking while the current stopping corridor is occupied, hold through
@@ -48,7 +48,7 @@ export class LidarBrake {
     this.slowCap = 1; this.gapM = Infinity; this.history = []; this.velocities.clear(); this.trackedStamp = -Infinity;
   }
 
-  update(ego: Pose, scan: Float32Array, range: number, steerCmd?: number, stamp?: number, scanPose?: ScanPose): boolean {
+  update(ego: Pose, scan: Float32Array, range: number, steerCmd?: number, stamp?: number, scanPose?: ScanPose, scanAge = 0): boolean {
     if (this.gear !== ego.gear) {
       this.lastClearStamp = -Infinity;
       this.clearFrames = 0;
@@ -67,17 +67,19 @@ export class LidarBrake {
 
     const speed = Math.abs(ego.v);
     const accelerating = Math.max(0, (ego.acc ?? 0) * (ego.gear === "R" ? -1 : 1));
-    const travel = emergencyDistance(speed, accelerating);
-    const comfort = Math.min(range - 3, Math.max(3, .30 + .35 * speed + speed * speed / 6 + accelerating * (.04 + speed / 40) + 2));
+    // Budget a scan interval in addition to the brake actuator delay.
+    const travel = emergencyDistance(speed, accelerating, ego.grip) + speed * .05;
+    const comfort = Math.min(range - 3, Math.max(3, .30 + .35 * speed + speed * speed / (6 * (ego.grip ?? 1)) + accelerating * (.04 + speed / 40) + 2));
     const target = steerCmd === undefined ? ego.steer : steerCmd * (ego.maxSteer ?? .61);
     if (stamp !== undefined && scanPose && stamp !== this.trackedStamp) {
       this.track(scan, range, stamp, scanPose);
       this.trackedStamp = stamp;
     }
     const returns = scanReturns(ego, scan, range, Math.max(comfort, travel), scanPose, this.velocities);
-    const hit = Number.isFinite(sweptGap(ego, returns, travel, target));
-    this.gapM = sweptGap(ego, returns, Math.max(comfort, travel), target);
-    this.slowCap = slowdownCap(speed, this.gapM);
+    const elapsed = Math.max(0, Math.min(.25, scanAge));
+    const hit = Number.isFinite(sweptGap(ego, returns, travel, target, elapsed, true));
+    this.gapM = sweptGap(ego, returns, Math.max(comfort, travel), target, elapsed);
+    this.slowCap = slowdownCap(speed, this.gapM, ego.grip);
     if (hit) {
       this.lastClearStamp = stamp ?? -Infinity;
       this.clearFrames = 0;
@@ -193,24 +195,27 @@ function scanReturns(ego: Pose, scan: Float32Array, range: number, travel: numbe
   return points;
 }
 
-function sweptGap(ego: Pose, points: Return[], travel: number, target: number): number {
+function sweptGap(ego: Pose, points: Return[], travel: number, target: number, scanAge: number, stopping = false): number {
   if ((ego.gear !== "D" && ego.gear !== "R") || !points.length) return Infinity;
   const dir = ego.gear === "D" ? 1 : -1, speed = Math.abs(ego.v);
   const half = ego.L / 2, width = ego.W / 2 + .04;
   const steps = Math.max(1, Math.ceil(travel / .10)), ds = dir * travel / steps;
-  let x = 0, y = 0, h = 0, steer = ego.steer;
+  let x = 0, y = 0, h = 0, steer = ego.steer, elapsed = 0;
   for (let j = 1; j <= steps; j++) {
     const station = Math.abs(ds) * j;
     const dt = Math.abs(ds) / Math.max(.5, speed * Math.sqrt(1 - (j - 1) / steps));
+    elapsed += dt;
     steer += Math.max(-1.6 * dt, Math.min(1.6 * dt, (target - steer) * Math.min(1, dt * 9)));
-    const grip = 8.3 / Math.max(.1, speed * speed * (1 - (j - 1) / steps));
-    const k = Math.max(-grip, Math.min(grip, Math.tan(steer) / WB));
+    const grip = (ego.lateralGrip ?? 8.3) / Math.max(.1, speed * speed * (1 - (j - 1) / steps));
+    const k = Math.max(-grip, Math.min(grip, Math.tan(steer) / (ego.wheelbase ?? WB)));
     h += ds * k; x += ds * Math.cos(h); y += ds * Math.sin(h);
     const co = Math.cos(h), si = Math.sin(h);
-    const future = Math.min(1.5, station / Math.max(2, speed));
+    const future = scanAge + Math.min(1.5, stopping && speed > .5 ? elapsed : station / Math.max(2, speed));
     for (const p of points) {
       const dx = p.x + p.vx * future - x, dy = p.y + p.vy * future - y;
-      if (Math.abs(dx * co + dy * si) <= half && Math.abs(dy * co - dx * si) <= width) return station;
+      const crossing = Math.abs(p.vy) > 1;
+      const clearance = width + (crossing ? Math.min(.65, Math.abs(p.vy) * .10) : 0);
+      if (Math.abs(dx * co + dy * si) <= half && Math.abs(dy * co - dx * si) <= clearance) return station;
       // Never extrapolate a currently imminent obstacle out of existence.
       if (station <= .30 && Math.abs((p.x-x)*co + (p.y-y)*si) <= half && Math.abs((p.y-y)*co - (p.x-x)*si) <= width) return station;
     }

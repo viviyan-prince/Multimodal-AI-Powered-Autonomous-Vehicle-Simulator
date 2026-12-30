@@ -107,6 +107,7 @@ export class WeatherSystem {
   private cloudDome: THREE.Mesh;
   private cloudMat: THREE.MeshBasicMaterial;
   private wipers: THREE.Group[] = [];
+  private wipersEnabled = true;
   private dropPlane: THREE.Mesh;
   private dropTex: THREE.CanvasTexture;
   private dropMat: THREE.MeshBasicMaterial;
@@ -205,6 +206,11 @@ export class WeatherSystem {
     }
   }
 
+  setWipersVisible(on: boolean) {
+    this.wipersEnabled = on;
+    for (const w of this.wipers) w.visible = on;
+  }
+
   cycle(): WeatherMode {
     const next: WeatherMode = this.mode === "clear" ? "cloudy" : this.mode === "cloudy" ? "rain" : "clear";
     this.setMode(next);
@@ -257,7 +263,7 @@ export class WeatherSystem {
     }
 
     // Functional wipers + interior windshield droplets (never rendered on AI camera!)
-    const showWipers = true;
+    const showWipers = this.wipersEnabled;
     for (const w of this.wipers) w.visible = showWipers;
     if (raining) {
       this.wiperPhase += dt * 4.4;

@@ -17,7 +17,8 @@ Planning (re-planned whenever a manoeuvre ends, traffic blocks it or the scene c
      rather than U-turning.
   2. Forward merge: a cubic Bezier path from the current pose to the goal; feasible if its curvature is within
      the steering limit, the inflated footprint stays on the road, and no LiDAR return lies inside it.
-  3. Otherwise a short reverse arc (with LiDAR rear clearance) followed by a forward merge.
+  3. Otherwise a short reverse arc (with LiDAR rear clearance) followed by a forward merge. In a tight gap,
+     try a separate forward turn before the merge, and verify that exit again after reversing.
   4. Otherwise one K-turn step (forward or reverse arc) that brings the car closest to a lane, then re-plan.
   5. Every manoeuvre (forward, reverse, K-turn step) is only started if no tracked moving object is predicted
      within 1.2 m of the car body while it follows the path, and the next ~4 s are re-checked every tick
@@ -118,6 +119,10 @@ class RecoveryPlanner:
         self.seg_i, self.progress, self.t_start, self.t_wait, self.t_plan = 0, 0, None, None, -1e9
         self.k_steps, self.attempts = 0, 0
         self.gear = "D"
+        self.last_motion_t = None
+        self.motion_origin = None
+        self.escape_in_progress = False
+        self.junction_plan = None
 
     @property
     def active(self) -> bool:
@@ -296,11 +301,9 @@ class RecoveryPlanner:
         return pts[keep]
 
     # ------------------------------------------------------------------ planning
-    def _plan(self, x, y, h, pts, objects, v, prev_lane, now):
+    def _plan(self, x, y, h, pts, objects, v, prev_lane, now, reverse_blocked=False):
         self.t_plan = now
         goals = self._goals((x, y), h)
-        if not goals:
-            return self._fail("no mapped lane within reach", now)
         m = self._merge(x, y, h, goals, pts, prev_lane)
         if m is not None:
             who = self._traffic_conflict(m[1], objects, (x, y), h, v, V_FWD)
@@ -313,7 +316,7 @@ class RecoveryPlanner:
         best, step_best = None, None
         escape_arcs = []
         h0 = self._heuristic(x, y, h)
-        for direction in (-1, 1):
+        for direction in ((1,) if reverse_blocked else (-1, 1)):
             for frac in (-1.0, -0.6, 0.0, 0.6, 1.0):
                 # longer straight / gentle reverses make room for a merge before a junction or an obstacle
                 for length in ((1.5, 3.0, 4.5, 8.0, 12.0) if direction < 0 and abs(frac) < 0.7 else (1.5, 3.0, 4.5)):
@@ -338,6 +341,8 @@ class RecoveryPlanner:
                 return
             self._set_plan([(-1, best[1]), (1, best[2][1])], best[2][2], "reversing to make room")
             return
+        if not reverse_blocked and self.k_steps < 14 and self._reverse_to_clear_front(x, y, h, pts, objects, v, prev_lane, now):
+            return
         if step_best is not None and step_best[0] < h0 - 0.05 and self.k_steps < 14:
             who = self._traffic_conflict(step_best[2], objects, (x, y), h, v,
                                          V_REV if step_best[1] < 0 else V_FWD, tail=1.5)
@@ -348,7 +353,10 @@ class RecoveryPlanner:
             self._set_plan([(step_best[1], step_best[2])], None,
                            f"manoeuvring ({'reverse' if step_best[1] < 0 else 'forward'} step {self.k_steps})")
             return
-        if self._back_into_junction(x, y, h, goals, pts, objects, v, prev_lane, now):
+        if not reverse_blocked and self._back_into_junction(x, y, h, goals, pts, objects, v, prev_lane, now):
+            return
+        if (not reverse_blocked and self.k_steps < 14 and self._reverse_to_clear_front(
+                x, y, h, pts, objects, v, prev_lane, now, enter_junction=True)):
             return
         # A greedy K-turn can be trapped against the kerb even when a short
         # clearance manoeuvre followed by a turn opens a safe path. Search a
@@ -378,7 +386,64 @@ class RecoveryPlanner:
                 self.k_steps += 1
                 self._set_plan([(direction, arc)], None, "clearance manoeuvre before lane merge")
                 return
-        self._fail("no safe recovery path (blocked by obstacles or kerbs)", now)
+        if reverse_blocked:
+            self.state, self.reason, self.plan, self.t_wait = "waiting", "rear blocked: waiting for a safe exit", [], now
+            return
+        why = "no safe recovery path (blocked by obstacles or kerbs)" if goals else "no mapped lane within reach"
+        self._fail(why, now)
+
+    def _reverse_to_clear_front(self, x, y, h, pts, objects, v, prev_lane, now, enter_junction=False) -> bool:
+        """Open a tight gap before steering around a vehicle at the nose.
+
+        A single Bezier towards a distant lane goal can run into the obstacle
+        before beginning its turn. Try an explicit low-speed turn from a short
+        reverse and generate the lane goals from the resulting pose.
+        """
+        start = np.array([[x, y, h]])
+        if not footprint_hits(start, pts, .15, front=L_CAR / 2 + 2.0, rear=0.).any():
+            return False
+        waiting_for = None
+        for length in (1.5, 2.5, 3.5, 4.5, 6.0):
+            for reverse_steer in (0., -.55, .55, -.9, .9):
+                reverse = np.vstack([start, arc_poses(x, y, h, -1, reverse_steer * self.kmax, length)])
+                enters = self._enters_junction(reverse)
+                if enters != enter_junction or not self._road_ok(reverse):
+                    continue
+                margin = np.minimum(.3, .08 + .25 * _arclen(reverse))
+                if footprint_hits(reverse, pts, margin, L_CAR / 2 - .3, L_CAR / 2).any():
+                    continue
+                rx, ry, rh = reverse[-1]
+                # Positive curvature turns the nose left. Try the other side
+                # only when map, kerb or observed traffic closes the left.
+                for turn in (.8, .5, -.8, -.5):
+                    for turn_length in (2.0, 3.5, 5.0):
+                        hook = np.vstack([reverse[-1], arc_poses(rx, ry, rh, 1, turn * self.kmax, turn_length)])
+                        if not self._static_ok(hook, pts):
+                            continue
+                        fx, fy, fh = hook[-1]
+                        merge = self._merge(fx, fy, fh, self._goals((fx, fy), fh), pts, prev_lane, budget=10)
+                        if merge is None:
+                            continue
+                        forward = np.vstack([hook[:-1], merge[1]])
+                        if not self._static_ok(forward, pts):
+                            continue
+                        who = (self._crossing(np.vstack([reverse, forward]), objects, (x, y), h, v) if enters
+                               else self._traffic_conflict(reverse, objects, (x, y), h, v, V_REV, tail=1.5))
+                        if who:
+                            waiting_for = who
+                            continue
+                        self.k_steps += 1
+                        side = "left" if turn > 0 else "right"
+                        self._set_plan([(-1, reverse), (1, forward)], merge[2],
+                                       f"reversing to clear the vehicle before turning {side}")
+                        self.escape_in_progress = True
+                        if enters:
+                            self.junction_plan, self.junction_start = self.plan, (x, y, h)
+                        return True
+        if waiting_for:
+            self.state, self.reason, self.plan, self.t_wait = "waiting", f"waiting for {waiting_for} to pass", [], now
+            return True
+        return False
 
     def _set_plan(self, segments, lane, why):
         self.plan, self.target, self.seg_i, self.progress = segments, lane, 0, 0
@@ -386,8 +451,6 @@ class RecoveryPlanner:
 
     def _fail(self, why, now):
         self.state, self.reason, self.plan, self.t_wait = "failed", why, [], now
-
-    junction_plan = None                      # the current plan, if it backs into a junction
 
     def _back_into_junction(self, x, y, h, goals, pts, objects, v, prev_lane, now) -> bool:
         """Last resort, e.g. nose to nose with queued traffic just past a junction: the only free road is the
@@ -440,10 +503,22 @@ class RecoveryPlanner:
 
     # ------------------------------------------------------------------ control
     def step(self, now: float, x: float, y: float, h: float, v: float, gear: str, lidar: np.ndarray,
-             objects: list, prev_lane) -> tuple[dict, dict]:
+             objects: list, prev_lane, reverse_blocked: bool = False) -> tuple[dict, dict]:
         """One control tick. v is signed (negative while reversing). Returns (action, status)."""
         if self.t_start is None:
-            self.t_start = now
+            self.t_start = self.last_motion_t = now
+            self.motion_origin = (x, y)
+        hold = {"steer": 0.0, "throttleBrake": -0.6, "gear": gear if gear in ("D", "R") else "D"}
+        if self.state == "blocked":
+            return hold, self.status()
+        if math.dist((x, y), self.motion_origin) >= .4:
+            self.motion_origin, self.last_motion_t = (x, y), now
+        if now - self.t_start >= 60. or (reverse_blocked and now - self.last_motion_t >= 22.):
+            self.state, self.reason, self.plan = "blocked", "recovery timed out: switch to Manual to retry", []
+            return hold, self.status()
+        if reverse_blocked and self.plan and self.plan[self.seg_i][0] < 0:
+            self.state, self.reason, self.plan, self.t_wait = "waiting", "rear safety hold: re-planning a forward exit", [], now
+            return {**hold, "throttleBrake": -1.}, self.status()
         a = np.arange(len(lidar)) * 2 * math.pi / len(lidar)
         hit = lidar < 0.999
         r = lidar[hit] * RANGE
@@ -452,11 +527,10 @@ class RecoveryPlanner:
         pts = np.column_stack([x + c * lx - s * ly, y + s * lx + c * ly])
 
         done_lane = self.recovered((x, y), h) if abs(v) < 4 else None
-        if done_lane is not None and (not self.plan or self.plan[self.seg_i][0] > 0):
+        if done_lane is not None and not self.escape_in_progress and (not self.plan or self.plan[self.seg_i][0] > 0):
             self.state, self.reason, self.target = "done", "back in lane", done_lane
             return {"steer": 0.0, "throttleBrake": 0.0, "gear": "D"}, self.status()
 
-        hold = {"steer": 0.0, "throttleBrake": -0.6, "gear": gear if gear in ("D", "R") else "D"}
         if abs(v) > 2.6 and self.state in ("idle", "planning"):          # slow to manoeuvring speed first
             self.state, self.reason = "planning", "slowing down"
             return {**hold, "throttleBrake": -0.45}, self.status()
@@ -464,7 +538,7 @@ class RecoveryPlanner:
         if self.state in ("idle", "planning") or (self.state in ("waiting", "failed") and now - self.t_wait > retry):
             if abs(v) > 0.3:
                 return hold, self.status()
-            self._plan(x, y, h, self._static_points(pts, objects, x, y, h), objects, v, prev_lane, now)
+            self._plan(x, y, h, self._static_points(pts, objects, x, y, h), objects, v, prev_lane, now, reverse_blocked)
         if not self.plan:
             return hold, self.status()
 
@@ -510,10 +584,17 @@ class RecoveryPlanner:
             if speed > 0.2:
                 return {**hold, "throttleBrake": -0.8}, self.status()
             if self.seg_i + 1 < len(self.plan):
+                next_direction, next_poses = self.plan[self.seg_i + 1]
+                if not self._static_ok(next_poses, pts, direction=next_direction):
+                    self.state, self.reason, self.plan, self.t_wait = (
+                        "waiting", "exit changed while reversing: checking for a new path", [], now)
+                    return hold, self.status()
                 self.seg_i, self.progress = self.seg_i + 1, 0
                 self.state = "reverse" if self.plan[self.seg_i][0] < 0 else "forward"
                 self.reason = "reversing" if self.state == "reverse" else "merging into lane"
             else:
+                if direction > 0:
+                    self.escape_in_progress = False
                 self.plan, self.state = [], "planning"
             return {**hold, "gear": want_gear}, self.status()
         # pure pursuit (same formula forward and reverse: curvature of the circle through the target point)

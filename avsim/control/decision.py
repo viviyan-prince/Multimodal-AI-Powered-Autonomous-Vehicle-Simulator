@@ -118,7 +118,8 @@ def _is_valid_lidar(cloud) -> bool:
     return bool(np.isfinite(arr).all() and arr.min() >= 0.0 and arr.max() <= 1.001)
 
 
-def path_net_range(cloud: np.ndarray, path_ego: np.ndarray, half_width: float, max_range: float) -> float:
+def path_net_range(cloud: np.ndarray, path_ego: np.ndarray, half_width: float, max_range: float,
+                   front_m: float = 0.0) -> float:
     """Nearest valid raw LiDAR return inside the planned path's full swept polyline corridor.
     Invalid/empty/non-finite scans fail safe by returning 0.0 (never treated as an empty road)."""
     if not _is_valid_lidar(cloud):
@@ -131,6 +132,10 @@ def path_net_range(cloud: np.ndarray, path_ego: np.ndarray, half_width: float, m
     d = arr[idx] * max_range
     a = idx * (2 * np.pi / n)
     x, y = d * np.cos(a), d * np.sin(a)
+    # A turn can project a return under the current front bumper to station
+    # zero. Check the occupied front half of the body before the path sweep.
+    if front_m > 0 and ((x >= 0.) & (x <= front_m) & (np.abs(y) <= half_width)).any():
+        return 0.0
     if path_ego is None or len(path_ego) < 2:
         inside = (x > 0.0) & (np.abs(y) <= half_width)
         return float(d[inside].min()) if inside.any() else max_range
@@ -252,14 +257,15 @@ class DecisionEngine:
             if lane.state()["is_curve"] and p.curve_speed_kmh < target:
                 target, reason = p.curve_speed_kmh, "curve"
         else:
-            preview = speed_mps ** 2 / (2 * 1.5) + p.curve_preview_extra_m
+            preview = max(speed_mps ** 2 / (2 * 1.4) + p.curve_preview_extra_m, 28.0)
             if p.physical_aeb:
                 stations, curv = path_curvatures(path_ego)
-                # Brake progressively into a curve instead of applying its
-                # slowest speed to a long, straight approach.
+                # Predictive speed reduction for tight left turns above 50 km/h:
+                # reserve a 10 m entry buffer and decelerate smoothly at 1.8 m/s^2 so the car
+                # settles into the arc without overshooting or triggering kerb protection.
                 valid = (stations <= preview) & (curv > 1e-4)
                 if valid.any():
-                    speed_sq = p.max_lat_accel / curv[valid] + 2 * 1.2 * np.maximum(stations[valid] - 8., 0.)
+                    speed_sq = p.max_lat_accel / curv[valid] + 2 * 1.8 * np.maximum(stations[valid] - 10., 0.)
                     cap = float(np.sqrt(speed_sq.min()) * 3.6)
                     if cap < target:
                         target, reason = cap, "curve"
@@ -299,6 +305,10 @@ class DecisionEngine:
             is_vru = vru_like(lead)
             gap = p.vru_min_gap_m if is_vru else p.min_gap_m
             lead_range = float(lead["range_m"])
+            if p.physical_aeb and lead.get("cut_in") and lead.get("y") is not None:
+                # The far corner can be first into the corridor. Budget for
+                # the nearer part of the merging vehicle in ACC as well.
+                lead_range = min(lead_range, math.hypot(lead["x"], lead["y"]))
             follow = float(np.clip((lead_range - gap) / p.time_headway_s * 3.6, 0.0, target))
             if p.lead_comfort_decel_mps2:
                 closing = lead.get("closing_mps")
@@ -355,7 +365,8 @@ class DecisionEngine:
         else:
             cloud = np.asarray(lidar_cloud, dtype=float)
             if p.safety_net_path_half_width_m and path_ego is not None and len(path_ego) > 2:
-                net_range = path_net_range(cloud, path_ego, p.safety_net_path_half_width_m, p.baseline.lidar_range_m)
+                net_range = path_net_range(cloud, path_ego, p.safety_net_path_half_width_m, p.baseline.lidar_range_m,
+                                           front_m=2.12 if p.physical_aeb else 0.0)
             else:
                 from avsim.control.baseline import sector_rays
                 left, right = sector_rays(len(cloud), p.safety_sector_deg)

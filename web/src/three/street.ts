@@ -11,7 +11,7 @@ import {
 } from "./city/network";
 import { ROAD_DEFS, DISTRICTS, PLACES, districtAt, halfWidth, RING_CORNER_R, type RoadDef, type Style } from "./city/layout";
 import {
-  quadXZ, quadAx, boxM, boxAx, ringXZ, arcWall, Frame, Grid, BOX, CYL, tree, bush, busShelter, bench, compound, fence, parkedCar,
+  quadXZ, quadAx, boxM, boxAx, ringXZ, arcWall, Frame, Grid, BOX, CYL, busShelter, bench, compound, fence, parkedCar,
   building, tower, warehouse, chimney, tank, containers, house, aptTower, campus, civic, stall, stationHall, PLASTER,
 } from "./city/geom";
 import {
@@ -19,6 +19,7 @@ import {
   stopText, giveWayMark, type DirRow,
 } from "./city/signs";
 import { isHeroFrontage } from "./heroStreet";
+import { registerNeemTree } from "./neemPilot";
 
 export * from "./city/network";
 
@@ -235,8 +236,10 @@ export function buildWorld(scene: THREE.Scene): World {
       if (dist.style !== "industrial" || rnd() < 0.3) for (let a = r0 + treeGap / 2 + rnd() * 4; a < r1 - 5; a += treeGap * (0.8 + rnd() * 0.4)) {
         const [tx, tz] = P(ax, c, a, sgn * (H + r.walk - 0.9));
         if (inIntersection(tx, tz, 5)) continue;
-        tree(T.at(tx, tz), tx, tz, { kind: palm && rnd() < 0.5 ? "palm" : r.cls === "residential" && rnd() < 0.3 ? "tall" : "round" });
-        colliders.push({ cx: tx, cz: tz, hx: 0.25, hz: 0.25, h: 3 });
+        // Skip spot immediately beside the hero pilot neem at (-207.8, -9.15)
+        if (Math.hypot(tx + 207.8, tz + 9.15) < 6.0) continue;
+        registerNeemTree(tx, KERB_H, tz, { scale: palm ? 0.92 + rnd() * 0.22 : r.cls === "residential" ? 0.96 : 0.88 + rnd() * 0.24, paintedBand: rnd() < 0.45, hasPit: true });
+        colliders.push({ cx: tx, cz: tz, hx: 0.28, hz: 0.28, h: 3.2 });
       }
       if (r.cls === "arterial" && r1 - r0 > 90 && rnd() < 0.55) {
         const a = r0 + (r1 - r0) * (0.3 + rnd() * 0.4), [x, z] = P(ax, c, a, sgn * (H + r.walk - 0.95));
@@ -312,7 +315,7 @@ export function buildWorld(scene: THREE.Scene): World {
     } else {
       b.add("plaster", BOX, 0xd8cfbf, j.x, 1.2, j.z, 0, 0, 0, 3, 2.4, 3);
       b.add("plaster", CYL, 0xe8e2d4, j.x, 6, j.z, 0, 0, 0, 0.7, 8, 0.7);
-      for (let k = 0; k < 5; k++) { const a = (k / 5) * 6.28 + 0.3; tree(b, j.x + Math.cos(a) * 7.5, j.z + Math.sin(a) * 7.5, { pit: false, scale: 0.9 }); }
+      for (let k = 0; k < 5; k++) { const a = (k / 5) * 6.28 + 0.3; registerNeemTree(j.x + Math.cos(a) * 7.5, KERB_H, j.z + Math.sin(a) * 7.5, { scale: 0.84 + rnd() * 0.18, hasPit: false }); }
     }
     // Island collision strips are built with the static lane network.
     // outer footpath sectors between the arms
@@ -366,7 +369,9 @@ export function buildWorld(scene: THREE.Scene): World {
       ringXZ(b, "grass", 0xffffff, cx, cz, 0, kIn - WALK, t0, t1, KERB_H - 0.01, 6, 48);
       for (let dd = 10; dd < Math.PI * (kOut + 2); dd += 26) {
         const t = t0 + dd / (kOut + 2), tx = cx + (kOut + WALK - 1.0) * Math.cos(t), tz = cz - (kOut + WALK - 1.0) * Math.sin(t);
-        tree(b, tx, tz); colliders.push({ cx: tx, cz: tz, hx: 0.25, hz: 0.25, h: 3 });
+        if (Math.hypot(tx + 207.8, tz + 9.15) < 6.0) continue;
+        registerNeemTree(tx, KERB_H, tz, { scale: 0.86 + rnd() * 0.22, paintedBand: rnd() < 0.45, hasPit: true });
+        colliders.push({ cx: tx, cz: tz, hx: 0.28, hz: 0.28, h: 3.2 });
       }
       for (let dd = 6; dd < Math.PI * (kIn - 2); dd += 30) {
         const t = t0 + dd / (kIn - 2), px = cx + (kIn - 0.6) * Math.cos(t), pz = cz - (kIn - 0.6) * Math.sin(t);
@@ -374,7 +379,7 @@ export function buildWorld(scene: THREE.Scene): World {
         const hx = cx + (kIn + 1.4) * Math.cos(t), hz = cz - (kIn + 1.4) * Math.sin(t);
         b.add("lamp", new THREE.PlaneGeometry(0.6, 0.24).rotateX(Math.PI / 2), 0xfff1d0, hx, 7.9, hz); lamps.push({ x: px, z: pz, hx, hz });
       }
-      for (let k = 0; k < 9; k++) { const t = t0 + 0.2 + rnd() * (Math.PI - 0.4), r = 8 + rnd() * 34; tree(b, cx + r * Math.cos(t), cz - r * Math.sin(t)); }
+      for (let k = 0; k < 9; k++) { const t = t0 + 0.2 + rnd() * (Math.PI - 0.4), r = 8 + rnd() * 34; registerNeemTree(cx + r * Math.cos(t), KERB_H, cz - r * Math.sin(t), { scale: 0.82 + rnd() * 0.28, hasPit: false }); }
     }
   }
 
@@ -502,7 +507,7 @@ export function buildWorld(scene: THREE.Scene): World {
     grid.mark(x - rx - 6, z - rz - 6, x + rx + 6, z + rz + 6, 2);
     b.add("paving", g, 0xbfb8a8, x, 0.005, z, 0, 0, 0, rx + 3.5, 1, rz + 3.5);
     b.add("water", g, 0x6b9cb5, x, 0.02, z, 0, 0, 0, rx, 1, rz);
-    for (let k = 0; k < 60; k++) { const a = (k / 60) * Math.PI * 2, tx = x + Math.cos(a) * (rx + 7 + rnd() * 4), tz = z + Math.sin(a) * (rz + 7 + rnd() * 4); tree(T.at(tx, tz), tx, tz, { pit: false, kind: k % 5 === 0 ? "palm" : "round" }); }
+    for (let k = 0; k < 60; k++) { const a = (k / 60) * Math.PI * 2, tx = x + Math.cos(a) * (rx + 7 + rnd() * 4), tz = z + Math.sin(a) * (rz + 7 + rnd() * 4); registerNeemTree(tx, 0.01, tz, { scale: 0.85 + rnd() * 0.28, hasPit: false }); }
     for (let k = 0; k < 12; k++) { const a = (k / 12) * Math.PI * 2 + 0.1; bench(T.at(x, z, true), x + Math.cos(a) * (rx + 4.5), z + Math.sin(a) * (rz + 4.5), -a + Math.PI / 2); }
     colliders.push({ cx: x, cz: z, hx: rx * 0.7, hz: rz * 0.7, h: 0.1 });
   }
@@ -536,7 +541,7 @@ export function buildWorld(scene: THREE.Scene): World {
         const ang = [0, Math.PI / 2, Math.PI, -Math.PI / 2][Math.floor(rnd() * 4)], rot = Math.abs(Math.sin(ang)) > 0.5;
         const hw = (rot ? dd : w) / 2, hd = (rot ? w : dd) / 2;
         if (grid.free(jx - hw - 2, jz - hd - 2, jx + hw + 2, jz + hd + 2)) { grid.mark(jx - hw, jz - hd, jx + hw, jz + hd, 2); spec.inner(jx, jz, w, dd, ang); }
-        else if (spec.trees && grid.at(jx, jz) === 0) { tree(T.at(jx, jz), jx, jz, { pit: false, kind: rnd() < 0.2 ? "tall" : "round" }); grid.mark(jx - 1, jz - 1, jx + 1, jz + 1, 2); }
+        else if (spec.trees && grid.at(jx, jz) === 0) { registerNeemTree(jx, 0.01, jz, { scale: 0.85 + rnd() * 0.30, hasPit: false }); grid.mark(jx - 1, jz - 1, jx + 1, jz + 1, 2); }
       }
     }
   }
@@ -549,7 +554,7 @@ export function buildWorld(scene: THREE.Scene): World {
         const x = d.x0 + rnd() * (d.x1 - d.x0), z = d.z0 + rnd() * (d.z1 - d.z0);
         if (districtAt(x, z) !== d || !grid.free(x - 1.5, z - 1.5, x + 1.5, z + 1.5)) continue;
         grid.mark(x - 1, z - 1, x + 1, z + 1, 2);
-        tree(T.at(x, z), x, z, { pit: false, kind: d.style === "park" && rnd() < 0.3 ? "tall" : d.style === "techpark" && rnd() < 0.4 ? "palm" : "round", scale: 0.85 + rnd() * 0.4 });
+        registerNeemTree(x, 0.01, z, { scale: 0.82 + rnd() * 0.38, hasPit: false });
       }
     }
   }
@@ -582,19 +587,19 @@ export function buildWorld(scene: THREE.Scene): World {
       place: (x, z, w, d, a) => { building(T.at(x, z), ...shift(x, z, a, -2), w - 0.3, d - 4, a, colliders, { floors: rnd() < 0.5 ? 0 : 1, style: rnd() < 0.5 ? "plaster" : "flat" }); if (rnd() < 0.5) stall(T.at(x, z), ...shift(x, z, a, d / 2 - 1.4), a, colliders); },
       inner: (x, z, _w, _d, a) => rnd() < 0.5 ? parkingLot(x, z, 30, 24, a) : (stall(T.at(x, z), x, z, a, colliders), stall(T.at(x, z), x + 4, z, a, colliders)) },
     park: { w: [20, 30], d: [20, 30], gap: 0.3, space: 8, fill: 18, trees: true,
-      place: (x, z) => { for (let k = 0; k < 3; k++) tree(T.at(x, z), x + (rnd() - 0.5) * 14, z + (rnd() - 0.5) * 14, { pit: false, kind: rnd() < 0.3 ? "tall" : "round" }); },
-      inner: (x, z, _w, _d, a) => { if (rnd() < 0.15) bench(T.at(x, z, true), x, z, a); else for (let k = 0; k < 2; k++) tree(T.at(x, z), x + (rnd() - 0.5) * 10, z + (rnd() - 0.5) * 10, { pit: false, kind: rnd() < 0.3 ? "tall" : "round" }); } },
+      place: (x, z) => { for (let k = 0; k < 3; k++) registerNeemTree(x + (rnd() - 0.5) * 14, 0.01, z + (rnd() - 0.5) * 14, { scale: 0.84 + rnd() * 0.34, hasPit: false }); },
+      inner: (x, z, _w, _d, a) => { if (rnd() < 0.15) bench(T.at(x, z, true), x, z, a); else for (let k = 0; k < 2; k++) registerNeemTree(x + (rnd() - 0.5) * 10, 0.01, z + (rnd() - 0.5) * 10, { scale: 0.84 + rnd() * 0.34, hasPit: false }); } },
   }; }
   function shift(x: number, z: number, ang: number, dz: number): [number, number] { return [x + Math.sin(ang) * dz, z + Math.cos(ang) * dz]; }
   function plaza(x: number, z: number, w: number, d: number) {
     const b = T.at(x, z); quadXZ(b, "paving", 0xe4ddd0, x - w / 2, z - d / 2, x + w / 2, z + d / 2, 0.01, 3);
-    for (let k = 0; k < 4; k++) tree(b, x + (k % 2 ? 1 : -1) * w * 0.3, z + (k < 2 ? 1 : -1) * d * 0.3, { kind: "round" });
+    for (let k = 0; k < 4; k++) registerNeemTree(x + (k % 2 ? 1 : -1) * w * 0.3, 0.01, z + (k < 2 ? 1 : -1) * d * 0.3, { scale: 0.88 + rnd() * 0.18, hasPit: true });
     bench(T.at(x, z, true), x, z, 0); bench(T.at(x, z, true), x, z + 3, Math.PI);
   }
   function lawn(x: number, z: number, w: number, d: number, trees = false) {
     const b = T.at(x, z); quadXZ(b, "grass", 0xd8e8b8, x - w / 2, z - d / 2, x + w / 2, z + d / 2, 0.008, 6);
-    if (trees) for (let k = 0; k < 5; k++) tree(b, x + (rnd() - 0.5) * w * 0.8, z + (rnd() - 0.5) * d * 0.8, { pit: false });
-    else for (let k = 0; k < 4; k++) bush(T.at(x, z, true), x + (rnd() - 0.5) * w * 0.9, z + (rnd() - 0.5) * d * 0.9, 1 + rnd());
+    if (trees) for (let k = 0; k < 5; k++) registerNeemTree(x + (rnd() - 0.5) * w * 0.8, 0.01, z + (rnd() - 0.5) * d * 0.8, { scale: 0.84 + rnd() * 0.28, hasPit: false });
+    else for (let k = 0; k < 2; k++) registerNeemTree(x + (rnd() - 0.5) * w * 0.72, 0.01, z + (rnd() - 0.5) * d * 0.72, { scale: 0.62 + rnd() * 0.22, hasPit: false });
   }
   function parkingLot(x: number, z: number, w: number, d: number, ang: number) {
     const b = T.at(x, z), f = new Frame(b, x, z, ang), bd = T.at(x, z, true);
@@ -621,7 +626,7 @@ export function buildWorld(scene: THREE.Scene): World {
     compound(new Frame(T.at(x, z, true), x, z, ang), w - 1, d - 1, 0xd8cfbf, 1.8, 6);
     const n = w > 50 ? 2 : 1;
     for (let k = 0; k < n; k++) { const ox = n === 2 ? (k ? 1 : -1) * w * 0.24 : 0, [cx, cz] = f.w(ox, -d * 0.12); aptTower(b, cx, cz, n === 2 ? w * 0.36 : w * 0.55, d * 0.42, ang, colliders); }
-    for (let k = 0; k < 4; k++) { const [tx, tz] = f.w((rnd() - 0.5) * (w - 8), d / 2 - 4); tree(b, tx, tz, { pit: false }); }
+    for (let k = 0; k < 4; k++) { const [tx, tz] = f.w((rnd() - 0.5) * (w - 8), d / 2 - 4); registerNeemTree(tx, 0.01, tz, { scale: 0.82 + rnd() * 0.25, hasPit: false }); }
     if (rnd() < 0.5) { const [px, pz] = f.w(-w / 2 + 6, d * 0.3); parkedCar(T.at(x, z, true), px, pz, ang + Math.PI / 2, colliders); }
     void tint;
   }

@@ -26,15 +26,21 @@ export interface AIReply {
   controlled_stop?: boolean; recording?: { active: boolean; id?: string; elapsed_s?: number };
   perception: { fps: number; inference_ms: number | null; end_to_end_ms: number | null; device: string | null } | null;
   timing_ms: Record<string, number>;
+  camera_fusion?: { frame: "matched" | "older" | "unavailable"; detections: number; used_for_scene: boolean;
+    wait_budget_ms: number; plans: { total: number; matched_frames: number; with_detections: number } };
 }
-interface FrameRec { seq: number; t: number; pose: Pose; camWorld: THREE.Matrix4; bitmap: ImageBitmap | null; sentWall: number; capturedWall: number }
+interface FrameRec { seq: number; t: number; pose: Pose; mode: unknown; camWorld: THREE.Matrix4; bitmap: ImageBitmap | null; sentWall: number; capturedWall: number }
 
 const ROAD = new Set(["car", "truck", "bus", "train", "motorcycle", "bicycle", "person", "traffic light", "stop sign"]);
 const TAN_H = Math.tan((AI_HFOV / 2) * Math.PI / 180), TAN_V = Math.tan((AI_VFOV / 2) * Math.PI / 180), CAM_FWD = 0.45;
 const ZONE_COL: Record<string, string> = { IN_PATH: "#ff8a3d", EGO_LANE: "#ffd23d", ADJACENT_LEFT: "#3dd6f5", ADJACENT_RIGHT: "#3dd6f5", OTHER: "#8fe3a1" };
 export const SIG_COL: Record<string, string> = { red: "#ff3b30", yellow: "#ffc400", green: "#30d158", unknown: "#9aa4ae" };
 
+type AppliedPlan = { seq: number; ageMs: number; simAgeMs: number; fresh: boolean; overridden: boolean; cameraDetections: number | null };
+
 export class AILink {
+  private latestApplied: AppliedPlan | null = null;
+  private firstUse: AppliedPlan[] = [];
   ws: WebSocket | null = null;
   state: "off" | "connecting" | "loading" | "ready" | "error" | "closed" = "off";
   info: Record<string, unknown> = {};
@@ -75,14 +81,45 @@ export class AILink {
   /** age since sensor capture, including encoding and round trip (ms) */
   age() { return this.latestWall ? performance.now() - this.latestWall : Infinity; }
 
+  freshControl(t: number, heading: number): boolean {
+    const r = this.latest, rec = this.rec(r?.seq), age = this.age();
+    if (!this.ready || !r || !rec || r.perception_age_s == null || age > 500 || age / 1000 + r.perception_age_s > 1) return false;
+    const headingError = heading - rec.pose.h;
+    return t >= rec.t && t - rec.t <= .30 && Math.abs(Math.atan2(Math.sin(headingError), Math.cos(headingError))) <= .20;
+  }
+
+  recordAppliedPlan(reply: AIReply, t: number, fresh: boolean, overridden: boolean) {
+    const rec = this.rec(reply.seq);
+    if (!rec) return;
+    const sample = { seq: reply.seq, ageMs: Math.round(performance.now() - rec.capturedWall),
+      simAgeMs: Math.round((t - rec.t) * 1000), fresh, overridden,
+      cameraDetections: reply.camera_fusion?.detections ?? null };
+    if (this.latestApplied?.seq !== reply.seq) {
+      this.firstUse.push(sample);
+      if (this.firstUse.length > 240) this.firstUse.shift();
+    }
+    this.latestApplied = sample;
+  }
+
+  planMetrics() {
+    const ages = this.firstUse.map(plan => plan.ageMs).sort((a, b) => a - b);
+    const percentile = (q: number) => ages[Math.ceil(ages.length * q) - 1] ?? null;
+    return { latest: this.latestApplied, samples: ages.length, firstUseP50Ms: percentile(.5),
+      firstUseP95Ms: percentile(.95), firstUseCameraPlans: this.firstUse.filter(p => (p.cameraDetections ?? 0) > 0).length };
+  }
+
+  canCapture(): boolean {
+    if (!this.ready) return false;
+    if (this.inflight === null) return true;
+    // Reconnect if a request wedged. Normal backpressure skips GPU work.
+    if (performance.now() - this.inflightWall > 5000) this.ws?.close();
+    return false;
+  }
+
   /** send one sensor packet; at most one in flight (the backend processes frames in order, newest wins) */
   send(meta: Record<string, unknown> & { seq: number; t: number; pose: Pose }, jpeg: ArrayBuffer, camWorld: THREE.Matrix4, bitmap: ImageBitmap | null, capturedWall = performance.now()) {
-    if (!this.ready) { bitmap?.close(); return false; }
-    if (this.inflight !== null) {
+    if (!this.canCapture()) {
       this.dropped++; bitmap?.close();
-      // Do not queue additional stale frames behind a slow inference.
-      // Reconnect on a genuinely wedged packet instead of building a backlog.
-      if (performance.now() - this.inflightWall > 5000) this.ws?.close();
       return false;
     }
     const js = new TextEncoder().encode(JSON.stringify(meta));
@@ -90,13 +127,20 @@ export class AILink {
     new DataView(buf.buffer).setUint32(0, js.length, true); buf.set(js, 4); buf.set(new Uint8Array(jpeg), 4 + js.length);
     this.ws!.send(buf);
     this.inflight = meta.seq; this.inflightWall = performance.now(); this.sent++;
-    this.recs.set(meta.seq, { seq: meta.seq, t: meta.t, pose: { ...meta.pose }, camWorld: camWorld.clone(), bitmap, capturedWall, sentWall: this.inflightWall });
+    this.recs.set(meta.seq, { seq: meta.seq, t: meta.t, pose: { ...meta.pose }, mode: meta.mode, camWorld: camWorld.clone(), bitmap, capturedWall, sentWall: this.inflightWall });
     for (const k of [...this.recs.keys()]) if (k < meta.seq - 8) { this.recs.get(k)!.bitmap?.close(); this.recs.delete(k); }
+    return true;
+  }
+  attachBitmap(seq: number, bitmap: ImageBitmap): boolean {
+    const rec = this.rec(seq);
+    if (!rec) { bitmap.close(); return false; }
+    rec.bitmap?.close(); rec.bitmap = bitmap;
     return true;
   }
   sendText(obj: Record<string, unknown>) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(obj)); }
   reset() {
     this.generation++;
+    this.firstUse = []; this.latestApplied = null;
     if (this.ready) this.ws!.send(JSON.stringify({ type: "reset" }));
     for (const rec of this.recs.values()) rec.bitmap?.close();
     this.recs.clear();

@@ -28,7 +28,9 @@ import math
 import numpy as np
 
 from avsim.control.turn_planner import PolyLane, RouteSegment
-from avsim.sim.lanes import ego_to_world
+from avsim.perception.class_map import UNCLASSIFIED, VEHICLE
+from avsim.fusion.lidar import THREE_LIDAR_RANGE_M, lidar_points, visible_samples
+from avsim.sim.lanes import ego_to_world, world_to_ego
 from avsim.sim.threejs_map import StraightLane, _wrap
 
 HORIZON_M = 260.0          # route lane length ahead of the car
@@ -98,12 +100,13 @@ class RouteFollower:
         self.kind = None                # "nav" | "turn"
         self.state, self.reason, self.direction = "idle", "", None
         self.lc = None                  # active lane change (from_id, to_id, s0, s1)
+        self.passing = None             # (origin lane, right lane, return station, observed end, change length)
         self.lane_now = None
         self.path = None                # (seg wrapper, PolyLane, meta)
         self.path_key = None
         self.on_conn = None             # connector the car is on
         self.released: set = set()      # junctions released (stop done / gap found)
-        self.stop_t = None
+        self.stop_times = {}
         self.dest_left = None
         self.yielding = None
         self.missed = 0
@@ -124,7 +127,11 @@ class RouteFollower:
 
     def status(self) -> dict:
         leg = self.legs[self.k] if self.legs and self.k < len(self.legs) else None
+        overtake = None
+        if self.passing is not None:
+            overtake = "passing" if self.lc is None else ("right" if self.lc[1] == self.passing[1] else "left")
         return {"state": self.state, "direction": self.direction, "reason": self.reason,
+                "overtake": overtake,
                 "yielding": self.yielding is not None, "yield_reason": self.yielding, "route_id": self.route_id,
                 "leg": self.k, "legs": len(self.legs), "segment": leg["seg"] if leg else None,
                 "dest_m": None if self.dest_left is None else round(self.dest_left, 1), "missed": self.missed,
@@ -134,7 +141,7 @@ class RouteFollower:
     def set_route(self, route: dict | None, autopilot: bool) -> None:
         """Browser navigation route {id, legs:[{seg, lane, s_end, exit:{conn|next|dest}}]} (None = no route)."""
         rid = None if not route else route.get("id")
-        if autopilot and self.on_conn is not None:
+        if autopilot and (self.on_conn is not None or self.passing is not None):
             return  # a route update must not discard a committed junction trajectory
         if rid == self.route_id and (rid is None or self.kind == "nav"):
             return
@@ -196,6 +203,8 @@ class RouteFollower:
 
     def request_turn(self, direction: str | None, seg, lane, pos, v: float, front_m: float, autopilot: bool):
         """Single junction turn (turn_left / turn_right): next reachable junction with that movement."""
+        if autopilot and self.passing is not None:
+            return
         if direction == self.turn_req:
             return
         self.turn_req = direction
@@ -270,7 +279,8 @@ class RouteFollower:
         self.state, self.reason, self.junction_id = "approach", "", c["junction"]
 
     # ------------------------------------------------------------------ per packet
-    def update(self, t: float, pos, h: float, v: float, loc, scene: dict | None, front_m: float, autopilot: bool, safety_gate=None):
+    def update(self, t: float, pos, h: float, v: float, loc, scene: dict | None, front_m: float, autopilot: bool,
+               safety_gate=None, passing_scan=None, cruise_speed_mps: float = 0.0, junction_points=None):
         """Advance along the route. Returns (seg wrapper, route lane, [stop constraints]) or None (lane follower)."""
         self.maneuver_gate = None
         self.map_pos = np.asarray(pos, dtype=float)
@@ -282,6 +292,7 @@ class RouteFollower:
                 self.reset(); self.state, self.reason = "cancelled", "autopilot disengaged"
             elif self.kind == "nav":
                 self.state, self.reason, self.lc, self.path_key = "standby", "autopilot not engaged", None, None
+                self.passing = None
             return None
         if self.state == "standby":
             self.state, self.reason = "following", ""
@@ -293,8 +304,10 @@ class RouteFollower:
         cur = self.lane_now if self.lane_now is not None and self.seg_of[self.lane_now.id].id == leg["seg"] else None
         if cur is None and self.on_conn is None:
             cur = self.lane_by_id.get(leg["lane"])
+        if self.on_conn is None and isinstance(cur, StraightLane) and self.lc is None:
+            self._plan_pass(cur, leg, pos, v, objs, passing_scan, cruise_speed_mps, safety_gate)
         # lane change towards the lane this leg must end in
-        if self.on_conn is None and cur is not None and cur.id != leg["lane"] and self.lc is None:
+        if self.on_conn is None and cur is not None and cur.id != leg["lane"] and self.lc is None and self.passing is None:
             tgt = self.lane_by_id.get(leg["lane"])
             s_e = cur.local_coordinates(pos)[0]
             l_lc = float(np.clip(max(25.0, v * 3.0), 25.0, 45.0))
@@ -316,13 +329,32 @@ class RouteFollower:
             # Only cancel before lateral motion starts. Once committed, keep
             # the continuous trajectory and slow down rather than snap back.
             blocked = self._gate_lane_change(safety_gate, st, tg, pos, v)
-            if (frac < 0 and blocked) or (frac < .5 and self._lane_blocked(objs, tg, pos, v, abort=True)):
+            traffic = self._lane_blocked(objs, tg, pos, v, abort=True)
+            abort = (frac < 0 and blocked) or (frac < (0. if self.passing is not None else .5) and traffic)
+            if self.passing is not None:
+                origin, _, return_at, end, _ = self.passing
+                if frac < 0 and st.id == origin:
+                    station = st.local_coordinates(pos)[0]
+                    clear = (self._passing_lane_clear(tg, pos, passing_scan, -38., end - station)
+                             and self._passing_lane_clear(st, pos, passing_scan, return_at - station - 3.,
+                                                          end - station, 1.1))
+                else:
+                    clear = self._passing_lane_clear(tg, pos, passing_scan, -7., 12.)
+                blocked = blocked or traffic or not clear
+                abort = frac < 0 and blocked
+            if abort:
                 self.lc, self.path_key = None, None
                 self.reason = "lane change aborted: traffic in the target lane"
+                if self.passing is not None and st.id == self.passing[0]:
+                    self.passing = None
         base = self.lane_by_id[self.lc[0]] if self.lc else cur      # a lane change is drawn from its start lane
-        key = (self.k, self.on_conn["id"] if self.on_conn else None, base.id if base else None, self.lc)
+        passing_limit = None
+        if self.passing is not None and (self.lc is None or self.lc[1] == self.passing[1]):
+            passing_limit = self.passing[3]
+        path_leg = leg if passing_limit is None else {**leg, "s_end": passing_limit, "exit": {"end": True}}
+        key = (self.k, self.on_conn["id"] if self.on_conn else None, base.id if base else None, self.lc, passing_limit)
         if self.path is None or key != self.path_key or self._near_path_end(pos):
-            self.path = self._build(pos, base, leg)
+            self.path = self._build(pos, base, path_leg)
             self.path_key = key
         if self.path is None:
             return None
@@ -335,16 +367,106 @@ class RouteFollower:
         done = meta["turn_done_s"] is not None and s_r > meta["turn_done_s"]
         if self.kind in ("turn", "cruise") and self.on_conn is None and cur is not None and "s_done" in leg:
             done = done or cur.local_coordinates(pos)[0] > leg["s_done"]
-        if self.kind in ("turn", "cruise") and done:
+        if self.kind in ("turn", "cruise") and done and self.passing is None:
             self.state, self.reason, self.path = "done", "", None
             return None
         self.state = "turning" if self.on_conn is not None else ("following" if self.kind == "nav" else "approach")
-        stops = self._controls(t, s_r, v, front_m, meta, objs, pos, safety_gate)
+        stops = self._controls(t, s_r, v, front_m, meta, objs, pos, safety_gate, junction_points)
+        if passing_limit is not None:
+            # Hold within reach of the verified return start if a new hazard
+            # closes that gap. Budget the stop profile's stand-off in the line.
+            wait_at = self.passing[2] + 2.5
+            stops.append((max(0., wait_at - base.local_coordinates(pos)[0]), "overtake_return"))
         if self.lc is not None and blocked:
             # Keep following the committed path, but don't accelerate into
             # an occupied lane-change corridor.
             stops.append((max(0., v * v / 4.), "surround_lane_change"))
         return rseg, poly, stops
+
+    def _passing_lane_clear(self, lane, pos, scan, start, end, half_width=None):
+        if scan is None:
+            return False
+        station = lane.local_coordinates(pos)[0]
+        lo, hi = station + start, station + end
+        stations = np.linspace(lo, hi, math.ceil(hi - lo) + 1)
+        width = lane.width / 2 + .2 if half_width is None else half_width
+        # Sample across the lane as well as along it. A clear centreline is
+        # insufficient when the outside edge is beyond range or occluded.
+        centres = lane.start + stations[:, None] * lane.dir
+        region = centres[:, None, :] + np.linspace(-width, width, 9)[None, :, None] * lane.right
+        samples = world_to_ego(region.reshape(-1, 2), pos, self.h)
+        if not visible_samples(scan, samples, THREE_LIDAR_RANGE_M).all():
+            return False
+        # Also check the actual returns so a narrow object cannot slip between
+        # the visibility samples.
+        _, _, points = lidar_points(scan, THREE_LIDAR_RANGE_M)
+        relative = ego_to_world(points, pos, self.h) - lane.start
+        along = relative @ lane.dir
+        across = relative @ lane.right
+        return not ((along >= lo) & (along <= hi) & (np.abs(across) <= width)).any()
+
+    def _plan_pass(self, cur, leg, pos, v, objs, scan, speed, gate):
+        station, offset = cur.local_coordinates(pos)
+        if self.passing is not None:
+            origin, _, return_at, limit, length = self.passing
+            if cur.id == origin:
+                self.passing = None
+                self.reason = ""
+                return
+            target = self.lane_by_id[origin]
+            if (station >= return_at and station + length + 3. <= limit
+                    and self._passing_lane_clear(target, pos, scan, -7., length + 5., 1.1)
+                    and not self._lane_blocked(objs, target, pos, v)
+                    and not self._gate_lane_change(gate, cur, target, pos, v)):
+                self.lc = (cur.id, origin, station + 2., station + 2. + length)
+                self.reason = "returning after overtake"
+            else:
+                self.reason = "waiting for a gap to return" if limit - station < 25. else "overtaking"
+            return
+        if (scan is None or gate is None or self.kind not in ("cruise", "nav") or cur.id != leg["lane"]
+                or abs(offset) > .7 or v < 2. or speed < 7.):
+            return
+        # At low speeds a shorter transition is feasible. Higher speeds need
+        # the full three-second lane change and may not fit inside the scan.
+        length = float(np.clip(v * 3., 17., 45.))
+        seg = self.seg_of[cur.id]
+        right = [ln for ln in seg.lanes if ln is not cur and isinstance(ln, StraightLane)
+                 and ln.dir @ cur.dir > .999 and 0. < cur.local_coordinates(ln.position(station, 0.))[1] < 4.2]
+        if not right:
+            return
+        target = min(right, key=lambda ln: cur.local_coordinates(ln.position(station, 0.))[1])
+        lead = []
+        for obj, point, vel in objs:
+            category = obj.get("category")
+            if vel is None or abs(float(vel @ cur.right)) > 1. or category not in (VEHICLE, UNCLASSIFIED):
+                continue
+            s, lat = cur.local_coordinates(point)
+            along = float(vel @ cur.dir)
+            if category == UNCLASSIFIED and ((obj.get("extent_m") or 0.) < 1.4 or along < .5):
+                continue
+            if 0. < s - station <= 42. and abs(lat) < cur.width / 2 and along >= -.25:
+                lead.append((s - station, along))
+        if not lead:
+            return
+        gap, lead_speed = min(lead)
+        if speed - lead_speed < 2.5 or gap < 7. + max(0., v - lead_speed) * length / (2. * v):
+            return
+        controls = self.raw_seg[seg.id].get("controls", [])
+        junction = min((q["s"] for q in controls if q["s"] >= station - 15.), default=math.inf)
+        limit = min(leg["s_end"], cur.length, target.length, junction) - 14.
+        passing_speed = min(v, speed)
+        if passing_speed - lead_speed < 2.5:
+            return
+        return_at = max(length + 4., (gap + 10.) * passing_speed / (passing_speed - lead_speed))
+        finish = return_at + length + 5.
+        if (station + finish > limit
+                or not self._passing_lane_clear(target, pos, scan, -38., finish)
+                or not self._passing_lane_clear(cur, pos, scan, return_at - 3., finish, 1.1)
+                or self._lane_blocked(objs, target, pos, v) or self._gate_lane_change(gate, cur, target, pos, v)):
+            return
+        self.passing = (cur.id, target.id, station + return_at, station + finish, length)
+        self.lc = (cur.id, target.id, station + 2., station + 2. + length)
+        self.reason = "overtaking"
 
     def _gate_lane_change(self, gate, start, target, pos, v):
         if gate is None:
@@ -589,7 +711,7 @@ class RouteFollower:
         return rseg, poly, meta
 
     # ------------------------------------------------------------------ junction controls / destination
-    def _controls(self, t, s_r, v, front_m, meta, objs, pos, safety_gate=None):
+    def _controls(self, t, s_r, v, front_m, meta, objs, pos, safety_gate=None, junction_points=None):
         out = []
         self.yielding = None
         nose = s_r + front_m
@@ -602,6 +724,13 @@ class RouteFollower:
             if j is None:
                 continue
             right = q["turn"] == "right"
+            # Count the mandatory standstill while waiting for traffic, even
+            # when the surround or raw LiDAR gate is holding the junction.
+            if ctl == "stop" and jid not in self.released:
+                if d < STOP_LINE_TOL and v < 0.3:
+                    self.stop_times.setdefault(jid, t)
+                else:
+                    self.stop_times.pop(jid, None)
             # Gate entry at the mapped line, never replace a turn trajectory
             # after entering the intersection. Signal / priority rules remain.
             if safety_gate is not None and self.on_conn is None and q["turn"] in ("left", "right") and d < max(9., v * v / 6. + 4.):
@@ -612,7 +741,18 @@ class RouteFollower:
                     out.append((max(d, 0.), "surround_turn"))
                     self.yielding = "surround safety gate"
                     continue
+            # A release records that the stop requirement was met. Keep
+            # checking the approach until the nose is committed to the box.
+            if (ctl != "roundabout" and -0.5 < d < max(10., v * v / 4. + .6 * v + 6.)
+                    and self._scan_box_busy(junction_points, j)):
+                out.append((max(d, 0.), "junction_busy"))
+                self.yielding = "LiDAR occupancy in the junction"
+                continue
             if jid in self.released:
+                if d >= 0. and ctl in ("stop", "give_way") and (
+                        self._priority_traffic(objs, j) or (right and self._oncoming(objs, j, q["lane"]))):
+                    out.append((d, "junction_busy"))
+                    self.yielding = "cross traffic after stop"
                 continue
             # right of way never means driving into a junction that a crossing vehicle still occupies: before the
             # line, hold while anything crosses the box (any control type; stop / give-way also check this below)
@@ -631,14 +771,10 @@ class RouteFollower:
                     self.released.add(jid)
                 continue
             if ctl == "stop":
-                if d < STOP_LINE_TOL and v < 0.3:
-                    self.stop_t = self.stop_t if self.stop_t is not None else t
-                elif d > STOP_LINE_TOL + 2:
-                    self.stop_t = None
-                stopped = self.stop_t is not None and t - self.stop_t >= STOP_WAIT_S
+                stopped = t - self.stop_times.get(jid, t) >= STOP_WAIT_S
                 conflict = self._box_busy(objs, j) or self._priority_traffic(objs, j) or (right and self._oncoming(objs, j, q["lane"]))
                 if stopped and not conflict:
-                    self.released.add(jid); self.stop_t = None
+                    self.released.add(jid); self.stop_times.pop(jid, None)
                     continue
                 out.append((max(d, 0.0), "stop_sign"))
                 self.yielding = "stop sign" if not stopped else "cross traffic"
@@ -697,6 +833,14 @@ class RouteFollower:
             if sp > 0.5 and abs(float(vel @ u)) / sp < 0.7:
                 return True
         return False
+
+    @staticmethod
+    def _scan_box_busy(points, j):
+        if points is None or not len(points):
+            return False
+        half = np.asarray(j["half"]) - .35
+        inside = (np.abs(points - j["centre"]) < half).all(axis=1)
+        return np.count_nonzero(inside) >= 2
 
     @staticmethod
     def _box_busy(objs, j, margin=0.5):

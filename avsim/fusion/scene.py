@@ -42,6 +42,7 @@ class FusionConfig:
     cut_in_lat_speed_mps: float = 0.5
     cut_in_min_speed_mps: float = 2.0     # parked objects cannot cut in
     cut_in_min_hits: int = 8              # velocity must have converged
+    cut_in_confirm_frames: int = 1        # consecutive measured predictions required
     cut_in_horizon_s: float = 1.0
     min_track_hits_for_velocity: int = 5
     max_extra_closing_mps: float = 3.0   # in-path objects ahead cannot close faster than ego speed + this
@@ -53,6 +54,7 @@ class FusionConfig:
     measured_edge: bool = False
     track_alpha: float = 0.5
     track_beta: float = 0.15
+    semantic_hold_s: float = 0.0      # reuse camera class only on a continuously observed LiDAR track
 
 
 def _extent(pts: np.ndarray) -> float:
@@ -68,10 +70,14 @@ class SceneFusion:
         self.cfg = cfg or FusionConfig()
         self.tracks = TrackBank(alpha=self.cfg.track_alpha, beta=self.cfg.track_beta)
         self.edges: dict[str, tuple[float, float, float, int]] = {}    # key -> (t, edge, rate, hits)
+        self.labels: dict[str, tuple[float, dict]] = {}
+        self.cut_in_hits: dict[str, int] = {}
 
     def reset(self) -> None:
         self.tracks.reset()
         self.edges.clear()
+        self.labels.clear()
+        self.cut_in_hits.clear()
 
     # ------------------------------------------------------------------ main
     def update(self, detections: list[dict], lidar_cloud, cam: CameraModel, lane: LaneGeometry,
@@ -122,6 +128,18 @@ class SceneFusion:
         heading = lane.heading
         ego_vel_world = ego_speed_mps * np.array([math.cos(heading), math.sin(heading)])
         used_keys: set = set()
+        measured_keys = {}
+        if c.semantic_hold_s > 0:
+            # Associate the same LiDAR measurement whether or not YOLO finished
+            # this frame. Camera-only detections still use their own tracks.
+            self.tracks.prune(t)
+            for ci, cl in enumerate(clusters):
+                face = cl.pts[cl.ranges <= cl.near_range + 1.5]
+                pos = np.array([cl.near_point[0], face[:, 1].mean()])
+                world = ego_to_world(pos[None], lane.pos, heading)[0]
+                key = self.tracks.match_lidar(world, t, used_keys, max_age_s=c.semantic_hold_s)
+                measured_keys[ci] = (key, pos)
+                used_keys.add(key)
 
         for di, d in enumerate(detections):
             if di in assignment:
@@ -142,6 +160,9 @@ class SceneFusion:
                 pos = None
                 source = "camera_no_range"
             key = f"C{d['track_id']}" if d.get("track_id") is not None else None
+            if di in assignment and ci in measured_keys:
+                key, pos = measured_keys[ci]
+                self.labels[key] = (t, {**d, "bbox": None})
             o = self._make(d.get("category", UNCLASSIFIED), source, pos, key, d, lane,
                            ego_vel_world, path_ego, t, used_keys, surface=sel_pts if di in assignment else None)
             if di in assignment:
@@ -155,14 +176,22 @@ class SceneFusion:
             near = cl.near_point
             face = cl.pts[cl.ranges <= cl.near_range + 1.5]
             pos = np.array([near[0], face[:, 1].mean()])
-            world = ego_to_world(pos[None], lane.pos, heading)[0]
-            key = self.tracks.match_lidar(world, t, used_keys)
-            o = self._make(UNCLASSIFIED, "lidar", pos, key, None, lane, ego_vel_world, path_ego, t,
+            if ci in measured_keys:
+                key, pos = measured_keys[ci]
+            else:
+                world = ego_to_world(pos[None], lane.pos, heading)[0]
+                key = self.tracks.match_lidar(world, t, used_keys)
+            label_t, label = self.labels.get(key, (-math.inf, None))
+            label = label if t - label_t <= c.semantic_hold_s else None
+            category = label.get("category", UNCLASSIFIED) if label else UNCLASSIFIED
+            o = self._make(category, "lidar", pos, key, label, lane, ego_vel_world, path_ego, t,
                            used_keys, n_points=len(cl.ranges), surface=cl.pts)
             o["extent_m"] = _extent(cl.pts)
             objects.append(o)
 
         self.tracks.prune(t)
+        self.labels = {k: entry for k, entry in self.labels.items() if k in used_keys and t - entry[0] <= c.semantic_hold_s}
+        self.cut_in_hits = {k: hits for k, hits in self.cut_in_hits.items() if k in used_keys}
         self.edges = {k: e for k, e in self.edges.items() if k in self.tracks.tracks and t - e[0] <= 1.0}
         ranked = [o for o in objects if o["zone"] == IN_PATH and o["x"] is not None and o["x"] > 0]
         lead = min(ranked, key=lambda o: o["path_s"]) if ranked else None
@@ -198,7 +227,8 @@ class SceneFusion:
         hits = 0
         if key is not None:
             used_keys.add(key)
-            tr = self.tracks.update(key, world, t, source)
+            track_source = "lidar" if c.semantic_hold_s > 0 and surface is not None else source
+            tr = self.tracks.update(key, world, t, track_source)
             hits = tr.hits
             if tr.hits >= c.min_track_hits_for_velocity:
                 obj["speed_mps"] = round(float(np.hypot(*tr.vel)), 2)
@@ -248,7 +278,11 @@ class SceneFusion:
             if obj["closing_mps"] > cap:
                 obj["closing_mps"] = round(cap, 2)
             obj["ttc_s"] = round(rng / obj["closing_mps"], 2) if obj["closing_mps"] > c.ttc_min_closing_mps else None
-        if obj["zone"] in (ADJ_L, ADJ_R) and obj["rel_vy"] is not None and key is not None \
+        # Keep measuring an adjacent vehicle's merge as its first corner
+        # enters the corridor. The rest of its body can still be beside it.
+        merging = obj["zone"] in (ADJ_L, ADJ_R) or (c.cut_in_confirm_frames > 1 and edge is not None
+                                                   and obj["zone"] == IN_PATH and obj["lane"] in (-1, 1))
+        if merging and obj["rel_vy"] is not None and key is not None \
                 and hits >= c.cut_in_min_hits and (obj["speed_mps"] or 0) >= c.cut_in_min_speed_mps:
             if edge is not None:
                 toward, start, limit = toward_edge, edge, c.ego_half_width + c.corridor_margin
@@ -259,6 +293,15 @@ class SceneFusion:
             predicted = start - toward * c.cut_in_horizon_s
             obj["cut_in"] = bool(ok and toward > c.cut_in_lat_speed_mps and abs(obj["path_lateral"]) < 4.5
                                  and predicted < limit and x > 0)
+        if key is not None and c.cut_in_confirm_frames > 1:
+            # A change in visible face can move the measured edge for one scan.
+            # Confirm a cut-in across measured scans before changing the ACC target.
+            if obj["cut_in"] and surface is not None:
+                hits = self.cut_in_hits.get(key, 0) + 1
+                self.cut_in_hits[key] = hits
+                obj["cut_in"] = hits >= c.cut_in_confirm_frames
+            else:
+                self.cut_in_hits.pop(key, None)
         return obj
 
     def _edge_motion(self, key: str, edge: float, t: float) -> tuple[float, int]:

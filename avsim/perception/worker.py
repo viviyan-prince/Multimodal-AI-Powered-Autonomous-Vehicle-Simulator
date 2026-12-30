@@ -35,6 +35,14 @@ def perception_worker(spec: RingSpec, out_q, stop_event, model_path: str, device
     CPU threads are capped to leave resources for the simulation process.
     """
     import os
+    import sys
+    from pathlib import Path
+
+    # The local CUDA 12.8 pair is activated only after a successful GPU
+    # smoke test. Leave the pinned simulator environment intact.
+    cuda_runtime = Path(sys.prefix) / "perception-cu128"
+    if device != "cpu" and (cuda_runtime / ".verified").is_file():
+        sys.path.insert(0, str(cuda_runtime))
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[var] = str(cpu_threads)
     try:

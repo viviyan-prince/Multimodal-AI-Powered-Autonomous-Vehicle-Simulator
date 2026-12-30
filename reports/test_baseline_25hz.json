@@ -12,7 +12,7 @@
     "aeb_steps": 0,
     "route_completion": 0.9717,
     "sim_time_s": 35.64,
-    "wall_time_s": 3.33
+    "wall_time_s": 1.84
   },
   "lidar_orientation": {
     "hits_checked": 1599,

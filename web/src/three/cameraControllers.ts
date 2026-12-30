@@ -23,24 +23,24 @@ export interface CameraOutput {
   near: number;
 }
 
-const DEFAULT_INTERIOR_PITCH = -0.08;
-const DEFAULT_INTERIOR_FOV = 66;
+const DEFAULT_INTERIOR_PITCH = -0.09;
+const DEFAULT_INTERIOR_FOV = 68;
 const INTERIOR_MIN_PITCH = -1.18;
 const INTERIOR_MAX_PITCH = 1.05;
 const INTERIOR_MIN_FOV = 38;
 const INTERIOR_MAX_FOV = 85;
-// Fixed driver's-eye pivot in car-body local space (matching cabin/layout.ts: RHD seat)
-const INTERIOR_PIVOT_LOCAL = new THREE.Vector3(-0.2, 1.21, 0.37);
+// Fixed occupant's-eye pivot inside the Tesla Cybercab right-hand lounge seat (pulled back & slightly higher)
+const INTERIOR_PIVOT_LOCAL = new THREE.Vector3(-0.26, 1.175, 0.34);
 
 const DEFAULT_EXTERIOR_YAW = 0; // directly behind the vehicle
-const DEFAULT_EXTERIOR_PITCH = 0.30; // slightly above horizon
-const DEFAULT_EXTERIOR_DIST = 6.2;
+const DEFAULT_EXTERIOR_PITCH = 0.35; // elevated chase angle above horizon
+const DEFAULT_EXTERIOR_DIST = 7.8;
 const DEFAULT_EXTERIOR_FOV = 55;
 const EXTERIOR_MIN_PITCH = 0.06;
 const EXTERIOR_MAX_PITCH = 1.48;
 const EXTERIOR_MIN_DIST = 3.6; // strictly outside ego length (4.24m) / 2 + clearance
 const EXTERIOR_MAX_DIST = 22.0;
-const EXTERIOR_PIVOT_Y = 0.92;
+const EXTERIOR_PIVOT_Y = 1.05;
 const EXTERIOR_MIN_Y = 0.45;
 const EXTERIOR_CAM_RADIUS = 0.35;
 

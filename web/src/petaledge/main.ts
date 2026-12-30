@@ -1,12 +1,12 @@
 // Entry of three.html: the simulator (three/main.ts) plus the PetalEdge layer.
 // The car starts locked with the ignition off. Only the server's face-recognition result unlocks it.
 // Unlocked, the same webcam stream feeds the hand-gesture model and the microphone feeds the sound model.
-import { command, commandGate, control, ego, veh } from "../three/main";
+import { arrivalHook, command, commandGate, control, ego, veh } from "../three/main";
 import { startCamera } from "./camera";
 import { engineTick } from "./engine";
 import { startGestures, stopGestures } from "./gesture";
 import { startVoice, stopVoice } from "./voice";
-import { connect, pump, sendAutopilotState } from "./link";
+import { connect, pump, sendArrival, sendAutopilotState } from "./link";
 import { isLocked, pe, usePE } from "./store";
 import { mountUI } from "./ui";
 
@@ -31,7 +31,11 @@ usePE.subscribe((s) => {
   }
   if (s.auth.locked !== wasLocked) {
     wasLocked = s.auth.locked;
-    if (!wasLocked) command("ignition", { on: true }, `face recognition: ${s.auth.driver}`);
+    if (!wasLocked) {
+      const source = `face recognition: ${s.auth.driver}`;
+      command("ignition", { on: true }, source);
+      if (veh.ignition && ego.gear === "P") command("gear", { position: "D" }, source);
+    }
     else { stopGestures(); stopVoice(); }
   }
 });
@@ -45,6 +49,10 @@ function modalities() {
   if (s.voice.mic === "off") void startVoice();
 }
 connect(); mountUI(document.getElementById("petaledge")!);
+arrivalHook.notify = (destination) => {
+  const s = pe.get();
+  if (s.link === "open" && s.auth && !isLocked()) sendArrival(destination);
+};
 let lastAp: boolean | null = null;
 setInterval(() => {
   void pump();

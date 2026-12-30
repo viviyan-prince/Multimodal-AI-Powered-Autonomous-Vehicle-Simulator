@@ -9,7 +9,8 @@ import { allLanes, lanes, laneHeading, laneLocal, lanePoint, signalState, approa
   RB, type Lane, type Connector, type Junction, type Approach } from "./street";
 import { rnd } from "./kit";
 import { obbOverlap } from "./dynamics";
-import type { FleetModel, GlbFleet } from "./fleet";
+import { LOD_SHADOW_DIST, type FleetModel, type GlbFleet } from "./fleet";
+import { VEHICLE_PHYSICS, resolveCategory, clampedLongitudinalAccel, lateralGripLimit, roadBumpHeight, type VehicleCategory } from "./vehiclePhysics";
 
 /** NPC collision prediction uses its entire body along its own junction path.
  *  This is traffic simulation logic, not a ground-truth input to autopilot. */
@@ -18,7 +19,7 @@ export function junctionEgoGap(c: {x: number; z: number; v: number; L: number; W
     path: (d: number) => {x: number; z: number; h: number}, length: number): number {
   const horizon = Math.min(length, Math.max(15, c.v * 1.1 + c.v * c.v / 10 + 3));
   if (Math.hypot(c.x - ego.x, c.z - ego.z) > horizon + 4 + Math.abs(ego.v) * 2) return Infinity;
-  for (let d = .5; d <= horizon; d += .5) {
+  for (let d = 0; d <= horizon; d += .5) {
     const pt = path(d);
     const t = Math.min(2, d / Math.max(2, c.v));
     const hit = (x: number, z: number) => obbOverlap(pt.x, pt.z, pt.h, c.L / 2 + .25, c.W / 2 + .12,
@@ -29,8 +30,9 @@ export function junctionEgoGap(c: {x: number; z: number; v: number; L: number; W
 }
 
 export interface Car {
-  id: number; type: string; model: FleetModel; lane: Lane; s: number; v: number; v0: number; L: number; W: number;
-  paint: THREE.Color; inst: number; offLeft: number; x: number; z: number; h: number; visible: boolean;
+  id: number; type: string; model: FleetModel; category: VehicleCategory; loaded?: boolean;
+  lane: Lane; s: number; v: number; v0: number; L: number; W: number;
+  paint: THREE.Color; inst: number; instFar: boolean; offLeft: number; x: number; z: number; h: number; visible: boolean;
   parked?: boolean;          // scenario obstacle: stays where it was placed (test scenarios only)
   conn: Connector | null;    // on a junction path (u = distance along it)
   u: number;
@@ -38,51 +40,45 @@ export interface Car {
   cleared: Junction | null;  // junction this car has been released into (stop / give-way done)
   waitT: number;             // time stopped at a stop line
   prevLane: Lane;            // to detect lanes set from outside (scenarios)
-  // Smooth animation state (does not alter physics / collision boxes)
+  // Smooth animation & suspension state (does not alter LiDAR / collision boxes)
   prevX: number; prevZ: number; prevH: number;
   dispH: number; prevDispH: number;
   acc: number; latAcc: number;
   pitch: number; pitchV: number; prevPitch: number;
   roll: number; rollV: number; prevRoll: number;
+  heave: number; heaveV: number; prevHeave: number;
   odo: number; prevOdo: number;
   wheelSteer: number; prevWheelSteer: number;
   braking: boolean; turnSignal: -1 | 0 | 1;
 }
 
-interface SuspSpec { kP: number; cP: number; gP: number; kR: number; cR: number; gR: number; leanIn: boolean; maxR: number }
-const SUSP: Record<string, SuspSpec> = {
-  bus: { kP: 12, cP: 4.0, gP: 0.009, kR: 13, cR: 4.2, gR: 0.017, leanIn: false, maxR: 0.09 },
-  truck: { kP: 12, cP: 4.0, gP: 0.009, kR: 13, cR: 4.2, gR: 0.017, leanIn: false, maxR: 0.09 },
-  suv: { kP: 18, cP: 5.4, gP: 0.0075, kR: 20, cR: 5.8, gR: 0.015, leanIn: false, maxR: 0.085 },
-  pickup: { kP: 18, cP: 5.4, gP: 0.0075, kR: 20, cR: 5.8, gR: 0.015, leanIn: false, maxR: 0.085 },
-  auto_rickshaw: { kP: 20, cP: 5.8, gP: 0.007, kR: 22, cR: 6.2, gR: 0.016, leanIn: false, maxR: 0.1 },
-  motorcycle: { kP: 28, cP: 7.5, gP: 0.006, kR: 24, cR: 6.8, gR: 0.095, leanIn: true, maxR: 0.44 },
-  default: { kP: 25, cP: 7.0, gP: 0.006, kR: 28, cR: 7.4, gR: 0.012, leanIn: false, maxR: 0.075 },
-};
 function wrapA(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
 }
 function lerpA(a: number, b: number, t: number): number { return a + wrapA(b - a) * t; }
-const MIX: [string, number][] = [["sedan", 0.22], ["hatchback", 0.22], ["suv", 0.12], ["auto_rickshaw", 0.14],
-  ["motorcycle", 0.15], ["pickup", 0.05], ["truck", 0.05], ["bus", 0.05]];
-const V0: Record<string, number> = { sedan: 12.5, hatchback: 12, suv: 12.5, pickup: 11.5, truck: 9, bus: 9.5, auto_rickshaw: 8.5, motorcycle: 12 };
-// realistic colour mix (white / silver / grey dominate Indian roads)
+// Configurable initial Indian urban traffic mix (not a statistical survey):
+// 30% two-wheelers, 35% cars/SUVs (13% sedan + 12% hatchback + 10% SUV), 18% auto-rickshaws, 10% mini trucks/vans, 5% buses, 2% heavy trucks.
+export const DEFAULT_MIX: [string, number][] = [
+  ["motorcycle", 0.30], ["sedan", 0.13], ["hatchback", 0.12], ["suv", 0.10],
+  ["auto_rickshaw", 0.18], ["pickup", 0.10], ["bus", 0.05], ["truck", 0.02],
+];
+// Realistic colour mix (Chennai-inspired regional bus palettes without official logos)
 export const PAINTS: Record<string, number[]> = {
   sedan: [0xf2f2f0, 0xf2f2f0, 0xb8bcc2, 0x8a8f96, 0x1c1d21, 0x6e1a1a, 0x1f3a5f, 0xc9c3b5],
-  hatchback: [0xf2f2f0, 0xb8bcc2, 0xa11d1d, 0x23477a, 0x8a8f96, 0xd8d2c4, 0x2b2b2e],
-  suv: [0xf2f2f0, 0x1c1d21, 0x8a8f96, 0x5a5f55, 0x7a1818, 0xb8bcc2],
-  pickup: [0xf2f2f0, 0xb8bcc2, 0x8a8f96, 0x1c1d21],
+  hatchback: [0xf2f2f0, 0xb8bcc2, 0xa11d1d, 0x23477a, 0x8a8f96, 0xd8d2c4, 0x2b2b2e, 0x4b5c6e],
+  suv: [0xf2f2f0, 0x1c1d21, 0x8a8f96, 0x5a5f55, 0x7a1818, 0xb8bcc2, 0x3b4956],
+  pickup: [0xf2f2f0, 0xc5c9ce, 0x8a8f96, 0x1c1d21, 0x2e4c70, 0xd2b382],
   truck: [0xd9802b, 0x2f5fa5, 0xc4302b, 0xe0b52a, 0x3d7a3d, 0xf2f2f0],
-  bus: [0xb8322a, 0x1f5fa8, 0xe8e6e0, 0x2f7d4f],
-  auto_rickshaw: [0x2f6e2f, 0x2f6e2f, 0x15161a],
-  motorcycle: [0x1c1d21, 0xa11d1d, 0x23477a, 0x8a8f96, 0xf2f2f0],
+  bus: [0x1f5fa8, 0x1e5c94, 0xb8322a, 0x2f7d4f, 0xd9a720, 0xe8e6e0],
+  auto_rickshaw: [0x26632b, 0x2f6e2f, 0x1b4f24, 0x1b1d20],
+  motorcycle: [0x1c1d21, 0xa11d1d, 0x23477a, 0x8a8f96, 0xf2f2f0, 0x2e4b3c],
 };
 
 export function pickType(): string {
   let r = rnd();
-  for (const [t, p] of MIX) { if ((r -= p) <= 0) return t; }
+  for (const [t, p] of DEFAULT_MIX) { if ((r -= p) <= 0) return t; }
   return "sedan";
 }
 const KEEP_R = 470, SPAWN_R0 = 200, SPAWN_R1 = 400;
@@ -93,21 +89,47 @@ export class Traffic {
   centre = { x: 0, z: 0 };
   private m = new THREE.Matrix4(); private q = new THREE.Quaternion(); private e = new THREE.Euler(); private p = new THREE.Vector3(); private sc = new THREE.Vector3(1, 1, 1);
   private respawnT = 0;
+  private activeLimit = 1e9;
+
+  setActiveLimit(count: number) {
+    this.activeLimit = Math.max(0, Math.round(count));
+    this.cars.forEach((c, idx) => {
+      if (!c.parked) c.visible = idx < this.activeLimit;
+    });
+  }
+  getActiveLimit(): number {
+    return Math.min(this.activeLimit, this.cars.length);
+  }
 
   constructor(public fleet: GlbFleet, count: number) {
-    let id = 0, guard = 0;
+    let id = 0, guard = 0, spawnedCoach = false;
     while (this.cars.length < count && guard++ < count * 40) {
       const type = pickType(), models = fleet.byType[type];
       if (!models?.length) continue;
-      const spot = this.freeSpot(0, 430, 30);
+      const model = type === "bus" && !spawnedCoach
+        ? (models.find((m) => m.subtype === "coach") ?? models[Math.floor(rnd() * models.length)])
+        : type === "motorcycle"
+        ? (() => {
+            const singles = models.filter((m) => !m.hasPillion);
+            const pillions = models.filter((m) => m.hasPillion);
+            const pool = pillions.length && rnd() < 0.42 ? pillions : singles.length ? singles : models;
+            return pool[Math.floor(rnd() * pool.length)];
+          })()
+        : models[Math.floor(rnd() * models.length)];
+      if (model.subtype === "coach") spawnedCoach = true;
+      const pal = PAINTS[type] || PAINTS.sedan;
+      const loaded = type === "truck" && rnd() < 0.55;
+      const category = resolveCategory(type, model.subtype, loaded);
+      const phys = VEHICLE_PHYSICS[category];
+      const spot = this.freeSpot(0, 430, Math.max(18, model.v.L + 9));
       if (!spot) continue;
-      const model = models[Math.floor(rnd() * models.length)], pal = PAINTS[type] || PAINTS.sedan;
-      const c: Car = { id: id++, type, model, lane: spot.lane, s: spot.s, v: V0[type] * 0.6, v0: V0[type] * (0.85 + rnd() * 0.25),
-        L: model.v.L, W: model.v.W, paint: new THREE.Color(pal[Math.floor(rnd() * pal.length)]), inst: -1,
-        offLeft: type === "motorcycle" || type === "auto_rickshaw" ? 0.6 : (rnd() - 0.5) * 0.3, x: 0, z: 0, h: spot.lane.heading, visible: true,
+      const c: Car = { id: id++, type, model, category, loaded, lane: spot.lane, s: spot.s, v: phys.v0Mps * 0.6, v0: phys.v0Mps * (0.85 + rnd() * 0.25),
+        L: model.v.L, W: model.v.W, paint: new THREE.Color(pal[Math.floor(rnd() * pal.length)]), inst: -1, instFar: false,
+        offLeft: type === "motorcycle" || type === "auto_rickshaw" ? 0.55 + (rnd() - 0.5) * 0.25 : (rnd() - 0.5) * 0.3, x: 0, z: 0, h: spot.lane.heading, visible: true,
         conn: null, u: 0, cleared: null, waitT: 0, prevLane: spot.lane,
         prevX: 0, prevZ: 0, prevH: spot.lane.heading, dispH: spot.lane.heading, prevDispH: spot.lane.heading,
         acc: 0, latAcc: 0, pitch: 0, pitchV: 0, prevPitch: 0, roll: 0, rollV: 0, prevRoll: 0,
+        heave: 0, heaveV: 0, prevHeave: 0,
         odo: 0, prevOdo: 0, wheelSteer: 0, prevWheelSteer: 0, braking: false, turnSignal: 0 };
       this.place(c); this.snapPrev(c); this.cars.push(c);
     }
@@ -120,7 +142,7 @@ export class Traffic {
       const p = lanePoint(lane, s), d = Math.hypot(p.x - this.centre.x, p.y - this.centre.z);
       if (d < r0 || d > r1) continue;
       if (approaches(lane).some((a) => Math.abs(a.s - s) < 25)) continue;          // not right at a junction
-      if (this.cars.some((c) => Math.hypot(c.x - p.x, c.z - p.y) < gap)) continue;
+      if (this.cars.some((c) => Math.hypot(c.x - p.x, c.z - p.y) < Math.max(gap, c.L * 0.75 + 6))) continue;
       return { lane, s };
     }
     return null;
@@ -132,13 +154,13 @@ export class Traffic {
   private snapPrev(c: Car) {
     c.prevX = c.x; c.prevZ = c.z; c.prevH = c.h; c.dispH = c.h; c.prevDispH = c.h;
     c.acc = 0; c.latAcc = 0; c.pitch = 0; c.pitchV = 0; c.prevPitch = 0;
-    c.roll = 0; c.rollV = 0; c.prevRoll = 0;
+    c.roll = 0; c.rollV = 0; c.prevRoll = 0; c.heave = 0; c.heaveV = 0; c.prevHeave = 0;
     c.prevOdo = c.odo; c.wheelSteer = 0; c.prevWheelSteer = 0;
     c.braking = false; c.turnSignal = 0;
   }
 
-  /** advance traffic; ego = player's car footprint for "stop for the player" */
-  step(dt: number, t: number, ego: { x: number; z: number; h: number; L: number; W: number; v: number }, peds: { x: number; z: number }[] = []) {
+  /** advance traffic with per-category forces, wet-road tyre mu & spring-damper suspension */
+  step(dt: number, t: number, ego: { x: number; z: number; h: number; L: number; W: number; v: number }, peds: { x: number; z: number }[] = [], wetness = 0) {
     this.centre = { x: ego.x, z: ego.z }; this.ego = ego;
     const byLane = new Map<Lane, Car[]>(), byConn = new Map<Connector, Car[]>();
     for (const c of this.cars) {
@@ -159,10 +181,10 @@ export class Traffic {
 
     for (const c of visible) {
       c.prevX = c.x; c.prevZ = c.z; c.prevH = c.h;
-      c.prevDispH = c.dispH; c.prevPitch = c.pitch; c.prevRoll = c.roll;
+      c.prevDispH = c.dispH; c.prevPitch = c.pitch; c.prevRoll = c.roll; c.prevHeave = c.heave;
       c.prevOdo = c.odo; c.prevWheelSteer = c.wheelSteer;
       if (c.parked) { c.v = 0; c.acc = 0; c.wheelSteer = 0; c.braking = false; c.turnSignal = 0; this.place(c); c.prevLane = c.lane; continue; }
-      let gap = 1e9, dv = 0;
+      let gap = 1e9, dv = 0, egoGap = Infinity;
       const lead = (g: number, v: number) => { if (g < gap) { gap = Math.max(g, 0.1); dv = c.v - v; } };
       const hold = (d: number) => lead(d + 1.8, 0);           // IDM keeps s0 = 2.2 m: stop ~0.4 m before the line
       if (c.conn) {
@@ -171,7 +193,7 @@ export class Traffic {
         if (k + 1 < list.length) { const o = list[k + 1]; lead(o.u - c.u - (o.L + c.L) / 2, o.v); }
         const o = firstAfter(cn.to, cn.sTo); if (o) lead(cn.length - c.u + o.s - cn.sTo - (o.L + c.L) / 2, o.v);
         // Check the full body against the player's present and projected pose.
-        const egoGap = junctionEgoGap(c, ego, d => connectorPoint(cn, c.u + d), cn.length - c.u);
+        egoGap = junctionEgoGap(c, ego, d => connectorPoint(cn, c.u + d), cn.length - c.u);
         if (Number.isFinite(egoGap)) lead(egoGap, 0);
         // Other paths crossing and pedestrians.
         for (let d = 3; d <= 15; d += 3) {
@@ -211,30 +233,41 @@ export class Traffic {
           const j = ap.jn, d = ap.s - (c.s + c.L / 2);
           const egoIn = Math.abs(ego.x - j.x) < j.hx + 2 && Math.abs(ego.z - j.z) < j.hz + 2;
           if (j.type !== "roundabout" && egoIn && d > 1 && d < 45 && (c.v * c.v) / (2 * 6) < d + 2) hold(d);
-          const cn = plan?.conn;
-          if (cn && cn.sFrom - c.s < 30) {
-            const entry = Math.max(0, cn.sFrom - c.s);
-            const g = junctionEgoGap(c, ego, dist => {
-              if (dist >= entry) return connectorPoint(cn, dist - entry);
-              const p = lanePoint(lane, c.s + dist, c.offLeft);
-              return {x: p.x, z: p.y, h: laneHeading(lane, c.s + dist)};
-            }, entry + cn.length);
-            if (Number.isFinite(g)) lead(g, 0);
-          }
-          this.control(c, ap, cn ?? null, t, dt, hold, visible, byLane, byConn);
+          this.control(c, ap, plan?.conn ?? null, t, dt, hold, visible, byLane, byConn);
+        }
+        const cn = plan?.conn;
+        const entry = cn ? Math.max(0, cn.sFrom - c.s) : lane.length - c.s;
+        // A crossing or encroaching player can be a conflict even on a
+        // straight approach, before the corner-based lane check sees them.
+        const sameDirection = ego.v > 0 && Math.cos(ego.h - c.h) > .9;
+        if (cn || !sameDirection) {
+          egoGap = junctionEgoGap(c, ego, dist => {
+            if (cn && dist >= entry) return connectorPoint(cn, dist - entry);
+            const p = lanePoint(lane, c.s + dist, c.offLeft);
+            return { x: p.x, z: p.y, h: laneHeading(lane, c.s + dist) };
+          }, entry + (cn?.length ?? 0));
+          if (Number.isFinite(egoGap)) lead(egoGap, 0);
         }
       }
-      // ---- IDM (with smoothed acceleration for natural stops/starts) ----
-      const a = 1.6, bc = 2.2, s0 = 2.2, T = 1.3;
-      const v0 = c.conn ? Math.min(c.v0, c.conn.jn.type === "roundabout" ? 7.5 : 8.5) : c.lane.arc ? Math.min(c.v0, 10) : Math.min(c.v0, c.lane.kmh / 3.6 + 1);
+      // ---- per-category force-clamped IDM (mass, engine power, aero drag, rolling resistance, wet tyre mu) ----
+      const phys = VEHICLE_PHYSICS[c.category];
+      const a = phys.idmAccel, bc = phys.idmComfortBrake, s0 = phys.idmMinGapM, T = phys.idmHeadwayS;
+      const wetScale = 1 - wetness * 0.14;
+      const v0 = (c.conn ? Math.min(c.v0, c.conn.jn.type === "roundabout" ? Math.min(7.5, phys.turnSpeedMps) : phys.turnSpeedMps) : c.lane.arc ? Math.min(c.v0, Math.min(10, phys.turnSpeedMps + 1.5)) : Math.min(c.v0, c.lane.kmh / 3.6 + 1)) * wetScale;
       const sStar = s0 + Math.max(0, c.v * T + (c.v * dv) / (2 * Math.sqrt(a * bc)));
-      const rawAcc = Math.max(-8, a * (1 - Math.pow(c.v / v0, 4) - Math.pow(sStar / Math.max(gap, 0.1), 2)));
-      c.acc += (rawAcc - c.acc) * Math.min(1, dt * 8);
+      const idmAcc = a * (1 - Math.pow(c.v / Math.max(v0, 0.5), 4) - Math.pow(sStar / Math.max(gap, 0.1), 2));
+      const rawAcc = clampedLongitudinalAccel(phys, c.v, Math.max(-9.0, idmAcc), wetness);
+      c.acc += (rawAcc - c.acc) * Math.min(1, dt * (c.type === "bus" || c.type === "truck" ? 4.5 : 8));
+      const maxBrake = Math.abs(clampedLongitudinalAccel(phys, c.v, -9.8, wetness));
+      const emergency = egoGap <= .5 + c.v * .18 + (c.v * c.v) / Math.max(2 * maxBrake, 4);
+      if (emergency) c.acc = -maxBrake;
       c.v = Math.max(0, c.v + c.acc * dt);
       if (c.v < 0.02 && rawAcc < 0) c.v = 0;
       const oldH = c.h;
       // ---- move ----
       const ds = c.v * dt;
+      const before = Math.hypot(c.x - ego.x, c.z - ego.z) <= (c.L + ego.L) / 2 + 2 + ds
+        ? { lane: c.lane, s: c.s, conn: c.conn, u: c.u, plan: c.plan, cleared: c.cleared } : null;
       c.odo += ds;
       if (c.conn) {
         c.u += ds;
@@ -248,24 +281,38 @@ export class Traffic {
           else { this.respawn(c); continue; }                                 // lane end with no way on (should not happen)
         }
       }
-      this.place(c); c.prevLane = c.lane;
-      // ---- smooth displayed heading, suspension springs, lean & lights ----
+      this.place(c);
+      // An NPC that runs out of braking distance must not step through the
+      // player and leave both bodies interlocked across successive ticks.
+      const overlapsEgo = (x: number, z: number, h: number) =>
+        obbOverlap(x, z, h, c.L / 2, c.W / 2, ego.x, ego.z, ego.h, ego.L / 2, ego.W / 2);
+      const blockedByEgo = before && overlapsEgo(c.x, c.z, c.h) && !overlapsEgo(c.prevX, c.prevZ, c.prevH);
+      if (blockedByEgo) {
+        Object.assign(c, before);
+        c.x = c.prevX; c.z = c.prevZ; c.h = c.prevH;
+        c.odo -= ds; c.v = 0; c.acc = 0;
+      }
+      c.prevLane = c.lane;
+      // ---- smooth displayed heading, steering-rate limit, tyre-grip lateral limit, suspension springs & lean ----
       const hDiff = wrapA(c.h - c.dispH);
-      c.dispH = wrapA(c.dispH + hDiff * Math.min(1, dt * 10));
+      c.dispH = wrapA(c.dispH + hDiff * Math.min(1, dt * (c.type === "bus" || c.type === "truck" ? 6.5 : 10)));
       const yawRate = wrapA(c.h - oldH) / Math.max(dt, 1e-4);
-      const wb = Math.max(1.5, c.L * 0.62);
-      const rawSteer = c.v > 0.25 ? Math.max(-0.48, Math.min(0.48, Math.atan((wb * yawRate) / Math.max(c.v, 0.5)))) : 0;
+      const speedSteerLim = phys.maxSteerRad * Math.max(0.32, 1 - (c.v / 32) * 0.58);
+      const rawSteer = c.v > 0.25 ? Math.max(-speedSteerLim, Math.min(speedSteerLim, Math.atan((phys.wheelbaseM * yawRate) / Math.max(c.v, 0.5)))) : 0;
       c.wheelSteer += (rawSteer - c.wheelSteer) * Math.min(1, dt * 8);
-      const rawLat = Math.max(-9, Math.min(9, c.v * yawRate));
+      const latMax = lateralGripLimit(phys, wetness);
+      const rawLat = Math.max(-latMax, Math.min(latMax, c.v * yawRate));
       c.latAcc += (rawLat - c.latAcc) * Math.min(1, dt * 7);
-      const sp = SUSP[c.type] ?? SUSP.default;
-      const targetP = Math.max(-0.075, Math.min(0.075, c.acc * sp.gP));
-      const targetR = sp.leanIn
-        ? Math.max(-sp.maxR, Math.min(sp.maxR, -Math.atan2(c.latAcc, 9.81)))
-        : Math.max(-sp.maxR, Math.min(sp.maxR, c.latAcc * sp.gR));
-      c.pitchV += ((targetP - c.pitch) * sp.kP - c.pitchV * sp.cP) * dt; c.pitch += c.pitchV * dt;
-      c.rollV += ((targetR - c.roll) * sp.kR - c.rollV * sp.cR) * dt; c.roll += c.rollV * dt;
-      c.braking = rawAcc < -0.65 || (c.v < 0.35 && gap < 18);
+      const bump = c.v > 0.5 ? roadBumpHeight(c.x, c.z) : 0;
+      const targetP = Math.max(-phys.maxPitchRad, Math.min(phys.maxPitchRad, c.acc * phys.pitchGain));
+      const targetR = phys.leanIntoTurn
+        ? Math.max(-phys.maxRollRad, Math.min(phys.maxRollRad, -Math.atan2(c.latAcc, 9.81)))
+        : Math.max(-phys.maxRollRad, Math.min(phys.maxRollRad, c.latAcc * phys.rollGain));
+      const targetH = Math.max(-phys.suspTravelM * 0.35, Math.min(phys.suspTravelM * 0.35, bump - Math.abs(c.latAcc) * 0.0014));
+      c.pitchV += ((targetP - c.pitch) * phys.pitchK - c.pitchV * phys.pitchC) * dt; c.pitch += c.pitchV * dt;
+      c.rollV += ((targetR - c.roll) * phys.rollK - c.rollV * phys.rollC) * dt; c.roll += c.rollV * dt;
+      c.heaveV += ((targetH - c.heave) * phys.heaveK - c.heaveV * phys.heaveC) * dt; c.heave += c.heaveV * dt;
+      c.braking = !!blockedByEgo || emergency || rawAcc < -0.65 || (c.v < 0.35 && gap < 18);
       if (c.conn?.turn === "left") c.turnSignal = -1;
       else if (c.conn?.turn === "right") c.turnSignal = 1;
       else if (c.plan?.conn && c.plan.conn.sFrom - c.s < 28) c.turnSignal = c.plan.conn.turn === "left" ? -1 : c.plan.conn.turn === "right" ? 1 : 0;
@@ -380,25 +427,28 @@ export class Traffic {
     const t = Math.max(0, Math.min(1, alpha));
     this.fleet.begin();
     for (const c of this.cars) {
-      c.inst = -1;
-      if (!c.visible || Math.hypot(c.x - camPos.x, c.z - camPos.z) > maxDist) continue;
+      c.inst = -1; c.instFar = false;
+      const dist = Math.hypot(c.x - camPos.x, c.z - camPos.z);
+      if (!c.visible || dist > maxDist) continue;
       const rx = c.prevX + (c.x - c.prevX) * t;
       const rz = c.prevZ + (c.z - c.prevZ) * t;
       const rh = lerpA(c.prevDispH, c.dispH, t);
       const rp = c.prevPitch + (c.pitch - c.prevPitch) * t;
       const rr = c.prevRoll + (c.roll - c.prevRoll) * t;
+      const ry = c.prevHeave + (c.heave - c.prevHeave) * t;
       const rodo = c.prevOdo + (c.odo - c.prevOdo) * t;
       const rsteer = c.prevWheelSteer + (c.wheelSteer - c.prevWheelSteer) * t;
-      this.p.set(rx, 0, rz); this.q.setFromEuler(this.e.set(rr, rh, rp, "YXZ"));
+      this.p.set(rx, ry, rz); this.q.setFromEuler(this.e.set(rr, rh, rp, "YXZ"));
       this.m.compose(this.p, this.q, this.sc);
-      c.inst = this.fleet.push(c.model, this.m, c.model.tint ? c.paint : null, rodo, rsteer);
+      c.inst = this.fleet.push(c.model, this.m, c.model.tint ? c.paint : null, rodo, rsteer, dist);
+      c.instFar = dist >= LOD_SHADOW_DIST;
     }
     this.fleet.commit();
   }
 
   /** 2D oriented boxes for LiDAR / collisions */
-  boxes(): { x: number; z: number; h: number; hl: number; hw: number; id: number; type: string }[] {
-    return this.cars.filter((c) => c.visible).map((c) => ({ x: c.x, z: c.z, h: c.h, hl: c.L / 2, hw: c.W / 2, id: c.id, type: c.type }));
+  boxes(): { x: number; z: number; h: number; hl: number; hw: number; id: number; type: string; v: number }[] {
+    return this.cars.filter((c) => c.visible).map((c) => ({ x: c.x, z: c.z, h: c.h, hl: c.L / 2, hw: c.W / 2, id: c.id, type: c.type, v: c.v }));
   }
 }
 export { allLanes };

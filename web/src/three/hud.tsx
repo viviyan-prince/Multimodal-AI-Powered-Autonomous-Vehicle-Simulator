@@ -8,6 +8,7 @@ import { create } from "zustand";
 export interface HudEvent { t: number; level: "info" | "warning" | "critical"; code: string; text: string }
 export interface HudSnapshot {
   mode: "MANUAL" | "AUTOPILOT"; ignition: boolean; speedKmh: number; setKmh: number; gear: string;
+  autopilotPending: boolean;
   recovery: { active: boolean; state: string; reason: string; target_lane?: string | null } | null;
   headlights: boolean; indicator: null | "left" | "right"; horn: boolean; camera: string; doorOpen: boolean;
   recording: { active: boolean; id?: string; elapsed_s?: number }; controlledStop: boolean;
@@ -88,6 +89,7 @@ function Vehicle({ s }: { s: HudSnapshot }) {
       <div><span style={k}>Lights</span> {s.headlights ? "ON" : "off"}{"  "}<span style={k}>Horn</span> {s.horn ? <b style={{ color: C.amber }}>♪</b> : "-"}
         {"  "}{s.recording.active ? <b style={{ color: C.red }}>● REC {s.recording.elapsed_s?.toFixed(0) ?? 0}s</b> : <span style={k}>not recording</span>}</div>
       {s.controlledStop && <div style={{ color: C.amber, fontWeight: 700 }}>CONTROLLED STOP</div>}
+      {s.autopilotPending && <div role="status" style={{ color: C.cyan }}>Autopilot waiting for a fresh plan</div>}
       {s.recovery?.active && <div style={{ color: s.recovery.state === "failed" ? C.red : C.amber, fontWeight: 700 }}>
         LANE RECOVERY · {s.recovery.state}{s.recovery.reason ? ` · ${s.recovery.reason}` : ""}</div>}
       {ts && <div><span style={k}>Turn</span> <b>{ts.direction}</b> · {ts.state}{ts.yielding ? " · yielding" : ""}{ts.reason ? ` · ${ts.reason}` : ""}</div>}
@@ -139,7 +141,7 @@ function AiPanel({ s }: { s: HudSnapshot }) {
     <div style={{ ...card, pointerEvents: "none" }}>
       <div style={{ font: "800 15px Inter, sans-serif", letterSpacing: ".08em", color: s.mode === "AUTOPILOT" ? C.cyan : C.text }}>{s.mode}</div>
       <div><span style={k}>AI link</span> {a.link}{a.detail ? ` · ${a.detail}` : ""}</div>
-      <div><span style={k}>Perception</span> {a.fps} FPS · infer {a.inferMs ?? "-"} ms · age {a.ageMs ?? "-"} ms · RTT {a.rttMs.toFixed(0)} ms</div>
+      <div><span style={k}>Perception</span> {a.fps} FPS · infer {a.inferMs ?? "-"} ms · capture age {a.ageMs ?? "-"} ms · RTT {a.rttMs.toFixed(0)} ms</div>
       <div><span style={k}>Objects</span> {a.camera} camera/fused ({a.vehicles} veh · {a.persons} ped) · {a.lidarOnly} LiDAR-only</div>
       {s.planner ? <div><span style={k}>Planner</span> {s.planner.state} · {s.planner.reason} · target {s.planner.targetKmh.toFixed(0)} km/h</div>
         : <div><span style={k}>Set speed</span> {s.setKmh} km/h (Tab to engage)</div>}
