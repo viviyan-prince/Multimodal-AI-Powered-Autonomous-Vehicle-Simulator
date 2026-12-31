@@ -5,6 +5,7 @@ A game-like driving simulator built on **MetaDrive**. You drive manually or enga
 > **Virtual simulation prototype only.** Not a real-world vehicle control system. All controller parameters are simulation values and have not been validated for real driving.
 
 - Architecture and decisions: [docs/ARCHITECTURE_PROPOSAL.md](docs/ARCHITECTURE_PROPOSAL.md)
+- Folder map (models, simulation, backend, safety engine, voice/face): [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md)
 - Phase reports: [reports/](reports/)
 
 ## Quick start
